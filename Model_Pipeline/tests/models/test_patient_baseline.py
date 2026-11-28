@@ -91,7 +91,8 @@ def test_sums_of_the_earlier_hours_give_the_same_normal_as_every_window():
     np.testing.assert_array_equal(new_only.apply(t[late], x[late]), everything.apply(t[late], x[late]))
     # Only the last window_h hours of sums matter.
     trimmed = pb.rolling_baseline(t[late], x[late], cohort, s, WINDOW_S, history=kept.since(17 - 8))
-    np.testing.assert_allclose(trimmed.apply(t[late], x[late]), everything.apply(t[late], x[late]), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(trimmed.apply(t[late], x[late]), everything.apply(t[late], x[late]),
+                               rtol=1e-5, atol=1e-6)
 
 
 def test_hour_sums_merge_by_hour_and_keep_only_the_recent_ones():
