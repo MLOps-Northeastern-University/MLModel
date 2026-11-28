@@ -1,0 +1,12 @@
+# Only what serving/Dockerfile copies, from the repo root: everything else is left out, so no data,
+# run outputs, caches or virtualenvs reach the build (and nothing private ends up in the image).
+*
+!Model_Pipeline/serving/
+!Model_Pipeline/model_pipeline/
+!Data_Pipeline/data_pipeline/
+!Data_Pipeline/config/pipeline.yaml
+
+# Inside those, still nothing built locally.
+**/__pycache__
+**/*.pyc
+Model_Pipeline/serving/Dockerfile*

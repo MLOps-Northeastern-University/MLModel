@@ -15,6 +15,11 @@ Dataset, and checks them. Reading files into a Dataset is data/loaders.py.
 A model asks for the groups it needs, and check() fails clearly if one is
 missing or has the wrong shape, before any training starts.
 
+history isn't a group a model needs: it's optional, each participant's feature sums per hour
+before their windows (models/patient_baseline.py, HourSums), from model.baseline_sums. A live
+service keeps those instead of days of windows and passes them with the hours it scores; a model
+with a patient baseline then scores the same as with every window. Training never uses it.
+
 One clock for everything: seconds since the participant's first diary day
 began. hour_index is on the same clock, so a window or event at time_s belongs
 to hour time_s // 3600.
@@ -140,6 +145,7 @@ class Dataset:
     windows: Optional[Mapping[str, Windows]] = None
     events: Optional[pd.DataFrame] = None
     patients: Optional[pd.DataFrame] = None
+    history: Optional[Mapping[str, object]] = None     # {participant: patient_baseline.HourSums}, see the top
 
     def __post_init__(self):
         _require_columns(self.hours, (PARTICIPANT, HOUR_INDEX), "hours")
@@ -153,6 +159,10 @@ class Dataset:
         unknown = set(self.labels.columns) - LABEL_NAMES
         if unknown:
             raise SchemaError(f"labels: unknown label(s) {sorted(unknown)}; known: {sorted(LABEL_NAMES)}")
+        if self.history is not None:
+            strangers = set(self.history) - set(self.hours[PARTICIPANT])
+            if strangers:
+                raise SchemaError(f"history: {len(strangers)} participant(s) not in hours, e.g. {min(strangers)}")
 
     @property
     def participants(self):
@@ -184,7 +194,12 @@ class Dataset:
                                                        if p in set(self.windows.keys())},
             events=rows(self.events),
             patients=rows(self.patients),
+            history=None if self.history is None else {p: h for p, h in self.history.items() if p in wanted},
         )
+
+    def history_of(self, participant):
+        """The participant's past sums per hour (patient_baseline.HourSums), or None."""
+        return None if self.history is None else self.history.get(participant)
 
     def check(self, needs, spec):
         """Check that the groups a model needs are here and match the model's spec.

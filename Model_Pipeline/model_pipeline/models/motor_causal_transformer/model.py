@@ -204,13 +204,22 @@ class MotorCausalTransformer(Model):
         data = _with_labels(data, mine)
         recordings = prepare(data, cache, self._net.labels, window_s=self.spec.seconds,
                              dose_span_s=self.params["dose_span_s"], sample_weight=sample_weight)
-        return self._with_baselines(recordings) if self._cohort is not None else recordings
+        return self._with_baselines(recordings, data.history) if self._cohort is not None else recordings
 
-    def _with_baselines(self, recordings):
-        """Each recording with its patient's rolling baseline (models/patient_baseline.py)."""
+    def _with_baselines(self, recordings, history=None):
+        """Each recording with its patient's rolling baseline (models/patient_baseline.py), from their
+        sums of earlier hours too when given (Dataset.history)."""
+        history = history or {}
         return {pid: replace(rec, baseline=patient_baseline.rolling_baseline(
-                    rec.time_s, rec.features, self._cohort, self._baseline_settings, self.spec.seconds))
+                    rec.time_s, rec.features, self._cohort, self._baseline_settings, self.spec.seconds,
+                    history=history.get(pid)))
                 for pid, rec in recordings.items()}
+
+    def _baseline_sums(self, participant, windows):
+        if self._cohort is None:
+            return None
+        features = self._cache(_device()).get(participant, windows)
+        return patient_baseline.hour_sums(np.asarray(windows.time_s, dtype=np.float64)[windows.worn], features)
 
     # ---- predict -------------------------------------------------------------------------------
 
