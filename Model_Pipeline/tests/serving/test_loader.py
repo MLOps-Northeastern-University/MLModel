@@ -1,47 +1,15 @@
-import json
 import time
 from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
 import pytest
-import torch
-from torch import nn
 
-from model_pipeline.core.data import Dataset, Windows, WindowSpec
 from model_pipeline.core.errors import ConfigError
-from model_pipeline.models.motor_causal_transformer import harnet as harnet_module
-from model_pipeline.models.window_classifier import WindowLogistic
-from model_pipeline.steps.export import folder_sha256
 from serving import loader
 from serving.loader import BundleError, ModelHolder, NotReady, self_test
 from serving.settings import Settings
-
-H = 3600
-SPEC = WindowSpec(version=1, seconds=10, rate_hz=30, axes=3)
-FAMILY = "parkinsons-risk"
-
-
-class Fake(nn.Module):
-    """Stands in for harnet10: the window's mean per axis, spread over 1,024 features."""
-
-    def __init__(self):
-        super().__init__()
-        torch.manual_seed(0)
-        self.proj = nn.Linear(3, 1024)
-
-    def forward(self, x):
-        return self.proj(x.mean(-1)).unsqueeze(-1)
-
-
-@pytest.fixture(autouse=True)
-def environment(tmp_path, monkeypatch):
-    """CPU, the fake harnet10 ("fake-weights"), and the variables the loader sets restored afterwards."""
-    monkeypatch.setenv("MODEL_DEVICE", "cpu")
-    monkeypatch.setenv("MODEL_FEATURE_CACHE", str(tmp_path / "features"))
-    monkeypatch.delenv("MODEL_HARNET_HUB", raising=False)
-    monkeypatch.setattr(harnet_module.Harnet10, "load",
-                        classmethod(lambda cls, hub, device="cpu", batch_size=2048: cls(Fake(), "fake-weights")))
+from tests.serving import helpers
+from tests.serving.helpers import FAMILY, SPEC, trained
 
 
 @pytest.fixture
@@ -50,36 +18,12 @@ def settings(tmp_path):
                     cache_dir=tmp_path / "cache", refresh_seconds=60)
 
 
-def trained(seed=0, baseline="none"):
-    """A small window_logistic, fitted on made-up windows whose movement follows the state."""
-    rng = np.random.default_rng(seed)
-    windows, hours, labels = {}, [], []
-    for pid in ("A", "B"):
-        t = np.arange(0, 4 * H, 120.0)
-        states = np.array([0.0, 3.0, 0.0, 3.0])
-        signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // H).astype(int)][:, None, None] * 0.2
-        windows[pid] = Windows(t, np.ones(len(t), bool), signal)
-        for h in range(4):
-            hours.append({"participant_id": pid, "hour_index": h})
-            labels.append({"state_now": states[h]})
-    data = Dataset(SPEC, pd.DataFrame(hours), pd.DataFrame(labels), windows=windows)
-    return WindowLogistic(["state"], ["now"], params={"baseline": {"mode": baseline}}, spec=SPEC).fit(data, seed=seed)
-
-
 def publish(settings, version, model, harnet="fake-weights"):
-    """A release in the registry as steps/register.py lays one out (manifest, model/, stats.json)."""
-    folder = loader.Path(settings.registry) / FAMILY / f"v{version}"
-    model.save(folder / "model")
-    manifest = {"family": FAMILY, "candidate": model.family, "model_sha256": folder_sha256(folder / "model"),
-                "harnet10_sha256": harnet, "version": version, "model_id": f"{FAMILY}-v{version}"}
-    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (folder / "stats.json").write_text(json.dumps({"version": version}), encoding="utf-8")
-    return folder
+    return helpers.publish(settings.registry, version, model, harnet)
 
 
 def activate(settings, version):
-    (loader.Path(settings.registry) / FAMILY / "active.json").write_text(json.dumps({"version": version}))
+    helpers.activate(settings.registry, version)
 
 
 def counting(calls):

@@ -9,4 +9,12 @@ release, of any family, is picked up from the registry with no change or redeplo
 
     settings.py   every setting, from environment variables (set in Terraform)
     loader.py     the active version: fetched, verified, self-tested, swapped in while running
+    chunks.py     the watch's chunk format, and the chunk store the Backend writes (a folder or gs://)
+    windows.py    an hour's windows from its chunks, cut and oriented as the data pipeline does
+    store.py      what's kept of each patient-hour: its windows' wear and orientation, its feature sums
+    scoring.py    scoring a patient's hours from their chunks and their kept past
+    app.py        the HTTP API: /healthz, /readyz, /v1/model, /v1/score
+    __main__.py   python -m serving: uvicorn on $PORT
+
+    requirements.txt   the engine image's libraries (scoring only, no training ones)
 """

@@ -1,80 +1,32 @@
-import json
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
 import pytest
-import torch
-from torch import nn
 
-from model_pipeline.core.data import Dataset, Windows, WindowSpec
-from model_pipeline.models.motor_causal_transformer import harnet as harnet_module
-from model_pipeline.models.window_classifier import WindowLogistic
-from model_pipeline.steps.export import folder_sha256
+from model_pipeline.core.data import Dataset
 from serving.chunks import ChunkStore, encode_chunk
 from serving.loader import ModelHolder
 from serving.scoring import InputsMissing, Patient, Scorer, ScoringError
 from serving.settings import Settings
 from serving.store import HourRecord, HourStore
-from serving.windows import cut_hour, data_config, orient, turned_by_window, windows_of
+from serving.windows import cut_hour, orient, turned_by_window, windows_of
+from tests.serving.helpers import FAMILY, SPEC, activate, publish, trained
 
-SPEC = WindowSpec(version=1, seconds=10, rate_hz=30, axes=3)
-FAMILY = "parkinsons-risk"
 DAY = datetime(2026, 11, 28, tzinfo=timezone.utc)
 HOUR = timedelta(hours=1)
 CPG = 1000
 BASELINE = {"mode": "rolling", "window_h": 4, "warmup_h": 1}
+TARGETS = ("state", "sleep", "tremor")
 PATIENT = Patient("p1", affected_side="right")
-
-
-class Fake(nn.Module):
-    """Stands in for harnet10: the window's mean per axis, spread over 1,024 features."""
-
-    def __init__(self):
-        super().__init__()
-        torch.manual_seed(0)
-        self.proj = nn.Linear(3, 1024)
-
-    def forward(self, x):
-        return self.proj(x.mean(-1)).unsqueeze(-1)
-
-
-@pytest.fixture(autouse=True)
-def environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("MODEL_DEVICE", "cpu")
-    monkeypatch.setenv("MODEL_FEATURE_CACHE", str(tmp_path / "features"))
-    monkeypatch.delenv("MODEL_HARNET_HUB", raising=False)
-    monkeypatch.setattr(harnet_module.Harnet10, "load",
-                        classmethod(lambda cls, hub, device="cpu", batch_size=2048: cls(Fake(), "fake-weights")))
-
-
-def trained(baseline):
-    rng = np.random.default_rng(0)
-    windows, hours, labels = {}, [], []
-    for pid in ("A", "B"):
-        t = np.arange(0, 8 * 3600, 120.0)
-        states = np.tile([0.0, 3.0], 4)
-        signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // 3600).astype(int)][:, None, None] * 0.2
-        windows[pid] = Windows(t, np.ones(len(t), bool), signal)
-        for h in range(8):
-            hours.append({"participant_id": pid, "hour_index": h})
-            labels.append({"state_now": states[h], "sleep_now": 0.0, "tremor_now": float(states[h] == 0)})
-    data = Dataset(SPEC, pd.DataFrame(hours), pd.DataFrame(labels), windows=windows)
-    return WindowLogistic(["state", "sleep", "tremor"], ["now"], params={"baseline": baseline}, spec=SPEC).fit(data)
 
 
 @pytest.fixture
 def engine(tmp_path):
     """A registry with one released model, a chunk store, and the engine's scorer over them."""
     def make(baseline=BASELINE):
-        model = trained(baseline)
-        folder = tmp_path / "registry" / FAMILY / "v1"
-        model.save(folder / "model")
-        (folder / "manifest.json").write_text(json.dumps({
-            "family": FAMILY, "candidate": model.family, "model_sha256": folder_sha256(folder / "model"),
-            "harnet10_sha256": "fake-weights", "version": 1, "model_id": f"{FAMILY}-v1"}))
-        (tmp_path / "registry" / FAMILY / "active.json").write_text(json.dumps({"version": 1}))
+        publish(tmp_path / "registry", 1, trained(baseline=baseline, targets=TARGETS))
+        activate(tmp_path / "registry", 1)
         holder = ModelHolder(Settings(str(tmp_path / "registry"), FAMILY, None, tmp_path / "cache", 60))
         holder.refresh()
         chunks = ChunkStore(str(tmp_path / "chunks"))
@@ -180,8 +132,3 @@ def test_the_store_keeps_records_whole_and_knows_when_their_sums_are_stale(tmp_p
     assert HourStore(str(tmp_path / "store"), "key-a").get("p1", DAY) is None
     store.delete_patient("p1")
     assert store.get("p1", DAY) is None and not (tmp_path / "store" / "key-a" / "p1").exists()
-
-
-@pytest.fixture(autouse=True)
-def _config():
-    data_config.cache_clear()
