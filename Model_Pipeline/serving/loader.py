@@ -205,6 +205,8 @@ class ModelHolder:
         """Serve the version active.json names. True if the version served changed."""
         with self._refreshing:
             try:
+                fs, inner = register._fs(self.settings.family_dir)
+                fs.invalidate_cache(inner)       # gcsfs keeps what it read; a release must show up
                 version = register.active_version(self.settings.family_dir)
             except Exception as exc:                     # the registry unreachable: keep serving what we have
                 self.last_error = f"can't read {self.settings.family_dir}/active.json: {exc}"
