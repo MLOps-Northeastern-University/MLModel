@@ -89,7 +89,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
 
       dynamic "env" {
-        for_each = local.api_env
+        for_each = merge(local.api_env, local.api_scoring_env)
         content {
           name  = env.key
           value = env.value
@@ -148,13 +148,13 @@ locals {
       schedule = null
       paused   = null
     }
-    # Scores each patient's finished hours with the released model. Memory because /tmp is memory on
-    # Cloud Run, and it holds the bundle, harnet10 and harnet10's feature cache. At :20, once each
-    # hour's 15 minutes for late uploads are over.
+    # The hourly backstop: asks the engine for any ended hour still without a final score (the
+    # once-a-minute dispatch, scoring.tf, scores at each patient's pace). The engine runs the model,
+    # so this needs little. At :20, once each hour's 15 minutes for late uploads are over.
     score-hours = {
       command  = ["python", "-m", "scripts.score_hours"]
-      cpu      = "2"
-      memory   = "4Gi"
+      cpu      = "1"
+      memory   = "512Mi"
       timeout  = "1800s"
       retries  = 1
       schedule = "20 * * * *"
@@ -196,11 +196,11 @@ locals {
 
   scheduled_jobs = { for name, job in local.backend_jobs : name => job if job.schedule != null }
 
-  # Where the registry, harnet10 and the drift reports are: this project's buckets, not the defaults
-  # in app/config.py, which name team17-mlops-neu, so a copy in another project never reads ours.
+  # Where the registry and the drift reports are: this project's buckets, not the defaults in
+  # app/config.py, which name team17-mlops-neu, so a copy in another project never reads ours. The
+  # engine's address and the watch bucket are in scoring.tf (job_scoring_env).
   job_env = { for name, value in {
     MODEL_REGISTRY = "gs://${google_storage_bucket.buckets["models"].name}"
-    HARNET_DIR     = "gs://${google_storage_bucket.buckets["training-data"].name}/harnet10"
     DRIFT_REPORTS  = "gs://${google_storage_bucket.buckets["training-data"].name}/drift"
     # end-and-purge tells the phone its monitoring ended, as the API's pushes do.
     PUSH_ENABLED        = local.api_env["PUSH_ENABLED"]
@@ -224,8 +224,8 @@ resource "google_cloud_run_v2_job" "backend" {
 
   template {
     template {
-      # backend-scoring (backend.tf): the database, its two secrets, the registry, harnet10 and the
-      # drift reports. backend-deploy may keep it on an update (ci_access.tf).
+      # backend-scoring (backend.tf): the database, its two secrets, the registry, the watch data
+      # and the drift reports. backend-deploy may keep it on an update (ci_access.tf).
       service_account = google_service_account.backend_scoring.email
       timeout         = each.value.timeout
       max_retries     = each.value.retries
@@ -251,7 +251,7 @@ resource "google_cloud_run_v2_job" "backend" {
         }
 
         dynamic "env" {
-          for_each = local.job_env
+          for_each = merge(local.job_env, local.job_scoring_env)
           content {
             name  = env.key
             value = env.value

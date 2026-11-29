@@ -48,10 +48,21 @@ variable "firebase_web_api_key_added" {
 }
 
 variable "scoring_paused" {
-  # Pauses score-hours' and check-drift's schedules (backend_run.tf). Both stop at the start without
-  # harnet10's weights in the training-data bucket's harnet10/. They're there since 2026-11-24.
+  # Pauses the scoring: the once-a-minute dispatch (scoring.tf), and score-hours' and check-drift's
+  # schedules (backend_run.tf).
   type    = bool
   default = false
+}
+
+variable "scoring_pace_minutes" {
+  # How often each patient's hours are scored, unless their care plan says otherwise (Live mode is
+  # 1): 1, 5, 10, 15, 30 or 60 minutes (Backend app/scoring/pace.py).
+  type    = number
+  default = 60
+  validation {
+    condition     = contains([1, 5, 10, 15, 30, 60], var.scoring_pace_minutes)
+    error_message = "scoring_pace_minutes divides the hour: 1, 5, 10, 15, 30 or 60."
+  }
 }
 
 variable "alert_emails_added" {
