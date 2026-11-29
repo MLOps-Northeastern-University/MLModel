@@ -1,0 +1,81 @@
+name: Engine
+
+# Builds the inference engine's image (Model_Pipeline/serving/Dockerfile) whenever main changes
+# code it runs, pushes it to the ml repository, and rolls it out to the engine service
+# (infra/engine.tf). A new model needs none of this: the engine reads the registry's active.json
+# itself. Only the engine's code and the pipelines' code it imports start it.
+#
+# Cloud Run moves traffic to a new revision only once its startup probe passes (the engine has
+# loaded and self-tested the active model); if it never does, the roll-out fails here and the old
+# revision keeps serving.
+on:
+  push:
+    branches: [main]
+    paths:
+      - Model_Pipeline/serving/**
+      - Model_Pipeline/model_pipeline/**
+      - Data_Pipeline/data_pipeline/**
+      - Data_Pipeline/config/pipeline.yaml
+      - .github/workflows/engine.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write          # sign in to GCP through Workload Identity Federation
+
+# One roll-out at a time, and never cut short halfway.
+concurrency:
+  group: engine
+  cancel-in-progress: false
+
+env:
+  PROJECT: ${{ vars.GCP_PROJECT_ID }}
+  REGION: us-central1
+  REGISTRY: us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/ml
+  SERVICE: engine
+
+jobs:
+  deploy:
+    name: Build and roll out the engine
+    # The training account signs in from main only (infra/ci_access.tf); a run by hand on another
+    # branch would be refused there, so it isn't tried.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # As the training account (vars.GCP_SERVICE_ACCOUNT): writer on ml (infra/registry.tf), and
+      # developer on the engine service only, with use of the engine's account (infra/engine.tf).
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build and push the image
+        id: image
+        run: |
+          gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+          image="$REGISTRY/engine:${GITHUB_SHA::12}"
+          docker build -q -f Model_Pipeline/serving/Dockerfile --build-arg GIT_COMMIT="$GITHUB_SHA" -t "$image" .
+          docker push -q "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Pushed $image" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Roll it out
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          if ! gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" > /dev/null 2>&1; then
+            echo "::notice::The engine service isn't there yet (infra/engine.tf not applied): the image is pushed, nothing rolled out. Run this workflow again once it is."
+            exit 0
+          fi
+          # Waits for the new revision: it fails if the revision never becomes ready.
+          gcloud run services update "$SERVICE" --image "$IMAGE" --region "$REGION" --project "$PROJECT" --quiet
+          read -r ready created < <(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" \
+            --format='value(status.latestReadyRevisionName,status.latestCreatedRevisionName)')
+          echo "ready: $ready, created: $created"
+          if [ "$ready" != "$created" ]; then
+            echo "::error::$created isn't ready; $ready keeps serving. Its logs say why (Cloud Run, engine, Logs)."
+            exit 1
+          fi
+          echo "Serving $IMAGE as $ready" >> "$GITHUB_STEP_SUMMARY"

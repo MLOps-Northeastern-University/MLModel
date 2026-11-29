@@ -63,6 +63,17 @@ def test_subset_keeps_only_those_participants_in_every_group(data):
     assert set(one.events.participant_id) == set(one.patients.participant_id) == {"COPS-2"}
 
 
+def test_history_is_optional_follows_subset_and_names_only_known_participants(data):
+    assert data.history is None and data.history_of("COPS-2") is None
+    kept = object()                                       # what it holds is the patient baseline's business
+    with_history = replace(data, history={"COPS-2": kept})
+    assert with_history.history_of("COPS-2") is kept and with_history.history_of("COPS-1") is None
+    assert with_history.subset(["COPS-2"]).history == {"COPS-2": kept}
+    assert with_history.subset(["COPS-1"]).history == {}
+    with pytest.raises(SchemaError, match="history"):
+        replace(data, history={"COPS-9": kept})
+
+
 def test_subset_of_an_unknown_participant_raises(data):
     with pytest.raises(SchemaError, match="not in this dataset"):
         data.subset(["COPS-9"])

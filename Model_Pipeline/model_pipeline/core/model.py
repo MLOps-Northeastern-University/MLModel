@@ -349,6 +349,25 @@ class Model(ABC):
         self._check_windows(out, data)
         return out
 
+    def baseline_sums(self, participant, windows):
+        """What this model's patient baseline keeps of these windows, for Dataset.history; None without one.
+
+        A live service calls it on each hour's windows as the hour ends and keeps the result
+        (models/patient_baseline.py, HourSums), so it never has to send days of windows again.
+
+        Raises:
+            NotFittedError: The model isn't fitted.
+            SchemaError: The windows don't match the model's spec.
+        """
+        self._require_fitted("baseline_sums")
+        if "windows" in self.needs:
+            windows.check(self.spec, participant)
+        return self._baseline_sums(participant, windows)
+
+    def _baseline_sums(self, participant, windows):
+        """A family with a patient baseline returns its HourSums of these windows."""
+        return None
+
     def _check_windows(self, out, data):
         """A window model scores every worn window, with all its labels; an hourly model none."""
         if not self.scores_windows:

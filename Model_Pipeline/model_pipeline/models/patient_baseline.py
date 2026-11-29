@@ -27,8 +27,14 @@ A feature with no spread (sd below MIN_SD) is only centred, as the movement enco
 
 Every model family that reads harnet10 features uses this one function, at fit and at predict,
 so training and serving compute a patient's normal the same way. The cohort mean and SD are saved
-with the model. A live service keeps each user's last window_h hours of features (or the running
-sums per hour) and calls the same function.
+with the model.
+
+A live service keeps each patient's sums per hour (HourSums: windows, sum and sum of squares of
+each feature) instead of their windows, and passes the ones before the windows it scores as
+history: the result is the same as scoring every window at once, from a few MB per patient.
+
+    kept = hour_sums(time_s, features)                            # per hour, as the hours end
+    baseline = rolling_baseline(t_new, x_new, cohort, settings, window_s=10, history=kept)
 """
 
 from dataclasses import dataclass
@@ -101,25 +107,69 @@ class Baseline:
         return (x - self.mean[rows]) * self.inv_sd[rows]
 
 
-def rolling_baseline(time_s: np.ndarray, features: np.ndarray, cohort: Tuple[np.ndarray, np.ndarray],
-                     settings: Mapping, window_s: float) -> Baseline:
-    """A patient's normal per hour from their own past windows (see the top of this file).
+@dataclass(frozen=True, eq=False)
+class HourSums:
+    """One patient's worn windows' features summed per hour: all the rolling baseline reads of them.
+
+    Row i is hour first_hour + i on the patient's clock; an hour with no worn window is a row of zeros.
+    """
+
+    first_hour: int
+    count: np.ndarray       # (hours,) float64 worn windows
+    s1: np.ndarray          # (hours, features) float64 sum of each feature
+    s2: np.ndarray          # (hours, features) float64 sum of its square
+
+    @property
+    def hours(self) -> int:
+        return len(self.count)
+
+    @property
+    def end_hour(self) -> int:
+        """The first hour after the last row."""
+        return self.first_hour + self.hours
+
+    @property
+    def n_features(self) -> int:
+        return self.s1.shape[1]
+
+    def merge(self, other: "HourSums") -> "HourSums":
+        """Both sets of hours in one, rows of the same hour added (an empty side is left out)."""
+        if not other.hours:
+            return self
+        if not self.hours:
+            return other
+        if other.n_features != self.n_features:
+            raise ModelError(f"hour sums of {self.n_features} features can't take {other.n_features}")
+        first = min(self.first_hour, other.first_hour)
+        n = max(self.end_hour, other.end_hour) - first
+        count, s1, s2 = np.zeros(n), np.zeros((n, self.n_features)), np.zeros((n, self.n_features))
+        for part in (self, other):
+            rows = slice(part.first_hour - first, part.end_hour - first)
+            count[rows] += part.count
+            s1[rows] += part.s1
+            s2[rows] += part.s2
+        return HourSums(first, count, s1, s2)
+
+    def since(self, hour: int) -> "HourSums":
+        """Only the rows from hour on: what a live service keeps of the past (window_h hours)."""
+        drop = min(max(hour - self.first_hour, 0), self.hours)
+        return HourSums(max(self.first_hour, min(hour, self.end_hour)), self.count[drop:], self.s1[drop:],
+                        self.s2[drop:])
+
+
+def hour_sums(time_s: np.ndarray, features: np.ndarray) -> HourSums:
+    """The worn windows' features summed per hour, from the first window's hour to the last's.
 
     Args:
         time_s: (n,) each worn window's start on the diary clock, increasing.
         features: (n, F) their features (a memory-mapped cache file is read a block at a time).
-        cohort: (mean, sd) per feature over the training windows, from feature_stats.
-        settings: check_settings's output.
-        window_s: The window length, for windows per hour.
     """
     time_s = np.asarray(time_s, dtype=np.float64)
     if len(time_s) != len(features):
         raise ModelError(f"{len(features)} feature rows for {len(time_s)} windows")
-    cohort_mean, cohort_sd = (np.asarray(v, dtype=np.float64).reshape(-1) for v in cohort)
-    n_features = cohort_mean.shape[0]
+    n_features = np.shape(features)[1] if np.ndim(features) == 2 else 0
     if not len(time_s):
-        return Baseline(0, cohort_mean[None].astype(np.float32),
-                        _inverse(cohort_sd)[None].astype(np.float32))
+        return HourSums(0, np.zeros(0), np.zeros((0, n_features)), np.zeros((0, n_features)))
     hour = (time_s // HOUR).astype(np.int64)
     first, last = int(hour[0]), int(hour[-1])
     n_hours = last - first + 1
@@ -130,6 +180,43 @@ def rolling_baseline(time_s: np.ndarray, features: np.ndarray, cohort: Tuple[np.
         rows = hour[start:start + BLOCK] - first
         np.add.at(s1, rows, block)
         np.add.at(s2, rows, np.square(block))
+    return HourSums(first, count, s1, s2)
+
+
+def rolling_baseline(time_s: np.ndarray, features: np.ndarray, cohort: Tuple[np.ndarray, np.ndarray],
+                     settings: Mapping, window_s: float, history: Optional[HourSums] = None) -> Baseline:
+    """A patient's normal per hour from their own past windows (see the top of this file).
+
+    Args:
+        time_s: (n,) each worn window's start on the diary clock, increasing.
+        features: (n, F) their features (a memory-mapped cache file is read a block at a time).
+        cohort: (mean, sd) per feature over the training windows, from feature_stats.
+        settings: check_settings's output.
+        window_s: The window length, for windows per hour.
+        history: The patient's sums of earlier hours (hour_sums of windows not in these), so the
+            windows of the hours being scored can come alone. It must end before their first hour.
+
+    Raises:
+        ModelError: The rows don't match the windows, or history reaches into their hours.
+    """
+    sums = hour_sums(time_s, features)
+    if history is not None and history.hours:
+        if sums.hours and history.end_hour > sums.first_hour:
+            raise ModelError(f"history runs to hour {history.end_hour - 1}, but the windows start in hour "
+                             f"{sums.first_hour}: it must hold only earlier hours")
+        sums = history.merge(sums)
+    return _from_sums(sums, cohort, settings, window_s)
+
+
+def _from_sums(sums: HourSums, cohort: Tuple[np.ndarray, np.ndarray], settings: Mapping, window_s: float) -> Baseline:
+    cohort_mean, cohort_sd = (np.asarray(v, dtype=np.float64).reshape(-1) for v in cohort)
+    n_features = cohort_mean.shape[0]
+    if not sums.hours:
+        return Baseline(0, cohort_mean[None].astype(np.float32),
+                        _inverse(cohort_sd)[None].astype(np.float32))
+    if sums.n_features != n_features:
+        raise ModelError(f"{sums.n_features} features summed, but the cohort has {n_features}")
+    first, n_hours, count, s1, s2 = sums.first_hour, sums.hours, sums.count, sums.s1, sums.s2
     # Sums over hours [h - window_h, h): cumulative sums with a leading zero, so hour h itself is out.
     c0 = np.concatenate([[0.0], np.cumsum(count)])
     c1 = np.vstack([np.zeros((1, n_features)), np.cumsum(s1, axis=0)])
@@ -171,4 +258,5 @@ class Normalised:
         return self.baseline.apply(self.time_s[index], self.features[index])
 
 
-__all__ = ["DEFAULTS", "MODES", "Baseline", "Normalised", "check_settings", "feature_stats", "rolling_baseline"]
+__all__ = ["DEFAULTS", "MODES", "Baseline", "HourSums", "Normalised", "check_settings", "feature_stats", "hour_sums",
+           "rolling_baseline"]

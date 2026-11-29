@@ -227,6 +227,22 @@ def test_the_patient_baseline_trains_saves_and_predicts_the_same(tmp_path):
     # Another baseline is another pretraining: two cache entries, not one shared.
     assert len(list((tmp_path / "pretrained_cache").glob("*.pt"))) == 2
 
+    # A live service: the past as kept sums, and only the windows the scored hours read (score_past_h 2).
+    from dataclasses import replace
+    one = data.subset(["C"])
+    w = one.windows["C"]
+    old = (w.time_s // H) < 4
+    kept = model.baseline_sums("C", Windows(w.time_s[old], w.worn[old], w.signal[old]))
+    assert kept.n_features == 1024 and kept.hours == 4
+    recent = one.hours.hour_index >= 4
+    live = replace(one, hours=one.hours[recent], labels=one.labels[recent], history={"C": kept},
+                   windows={"C": Windows(w.time_s[~old], w.worn[~old], w.signal[~old])})
+    new = model.predict(live)
+    full = model.predict(one)
+    for label in model.labels:                       # hours 6-9 have all their 2 hours of past here too
+        np.testing.assert_allclose(new.probs[label][2:], full.probs[label][6:], rtol=1e-5, atol=1e-6)
+    assert plain.baseline_sums("C", w) is None
+
 
 def test_a_saved_model_refuses_settings_that_disagree_about_the_baseline(tmp_path):
     data = dataset()

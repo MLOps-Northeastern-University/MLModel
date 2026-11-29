@@ -184,7 +184,7 @@ class WindowClassifier(Model):
         for pid in data.participants:
             windows = data.windows[pid]
             time_s = windows.time_s[windows.worn]
-            features = self._features(cache, pid, windows)
+            features = self._features(cache, pid, windows, data.history_of(pid))
             probs = {label: self._window_probs(label, features, k[label]) for label in self.labels}
             mine = np.flatnonzero((hours[PARTICIPANT] == pid).to_numpy())
             hour_row = _hour_rows(time_s, hours[HOUR_INDEX].to_numpy()[mine], mine)
@@ -204,14 +204,24 @@ class WindowClassifier(Model):
             hourly[label] = p / p.sum(axis=1, keepdims=True) if len(p) else p
         return Predictions(data.hours, hourly, windows_out)
 
-    def _features(self, cache, pid, windows):
-        """A patient's worn windows' features, relative to their own past if the baseline is on."""
+    def _features(self, cache, pid, windows, history=None):
+        """A patient's worn windows' features, relative to their own past if the baseline is on.
+
+        history: the patient's sums of earlier hours (Dataset.history), when the windows are only
+        the hours being scored.
+        """
         features = cache.get(pid, windows)
         if self._cohort is None:
             return features
         time_s = np.asarray(windows.time_s[windows.worn])
         return patient_baseline.Normalised(features, time_s, patient_baseline.rolling_baseline(
-            time_s, features, self._cohort, self._baseline_settings, self.spec.seconds))
+            time_s, features, self._cohort, self._baseline_settings, self.spec.seconds, history=history))
+
+    def _baseline_sums(self, participant, windows):
+        if self._cohort is None:
+            return None
+        features = feature_cache(default_device(), self._fingerprint).get(participant, windows)
+        return patient_baseline.hour_sums(windows.time_s[windows.worn], features)
 
     def _window_probs(self, label, features, classes):
         """Every worn window's class probabilities for one label, (windows, classes)."""

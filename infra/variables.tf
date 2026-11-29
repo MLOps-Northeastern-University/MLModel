@@ -68,6 +68,36 @@ variable "training_vm_email" {
   default = "training-vm@finetuning-499422.iam.gserviceaccount.com"
 }
 
+variable "engine_model_family" {
+  # The registry family the inference engine serves (engine.tf), and the only one it may read.
+  default = "parkinsons-risk"
+}
+
+variable "engine_ingress" {
+  # Where requests to the engine may come from. Every request also needs run.invoker, which only
+  # the Backend's accounts have, so a caller outside them is refused either way. INTERNAL_ONLY adds
+  # a second wall, once the Backend reaches it through the project's network (Cloud Tasks, or VPC
+  # egress from its services): until then it would refuse the Backend too.
+  type    = string
+  default = "INGRESS_TRAFFIC_ALL"
+  validation {
+    condition     = contains(["INGRESS_TRAFFIC_ALL", "INGRESS_TRAFFIC_INTERNAL_ONLY"], var.engine_ingress)
+    error_message = "engine_ingress is INGRESS_TRAFFIC_ALL or INGRESS_TRAFFIC_INTERNAL_ONLY."
+  }
+}
+
+variable "engine_min_instances" {
+  # 0 costs nothing idle; 1 for a demo day, so no request waits on a cold start (about a dollar a day).
+  type    = number
+  default = 0
+}
+
+variable "engine_max_instances" {
+  # A ceiling on cost, even if a bug flooded it.
+  type    = number
+  default = 3
+}
+
 variable "airflow_users" {
   # One Airflow login on the training VM per teammate (secrets.tf makes the passwords).
   default = ["sam", "ayush", "basim", "dhruv", "tejaswini"]

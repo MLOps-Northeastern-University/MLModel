@@ -1,0 +1,24 @@
+# The inference engine's image: what scoring needs, not training (no MLflow, Optuna, matplotlib or
+# fairlearn). The model pipeline's own pins (../requirements.txt) where the two share a library: a
+# saved model is unpickled with the scikit-learn and numpy it was saved with. Change them together.
+# PyTorch's CPU build goes first, from its own index (the Dockerfile does):
+#   pip install torch==2.12.1 --index-url https://download.pytorch.org/whl/cpu
+numpy==2.3.5
+pandas==2.2.3
+scikit-learn==1.5.2
+torch==2.12.1
+PyYAML==6.0.2
+requests==2.33.0
+# The registry, the chunks and the kept hours on gs:// (fsspec, as steps/register.py reads the registry).
+gcsfs==2026.8.2
+# The data pipeline's window cut (data_pipeline.sensor). Its own pin is 1.13.1, with numpy 1.26;
+# this is the scipy that runs on numpy 2.3, and the one the engine's tests run with.
+scipy==1.15.3
+
+# The API: the Backend's versions.
+fastapi==0.143.0
+uvicorn==0.54.0
+pydantic==2.14.3
+
+# Tests only (FastAPI's TestClient).
+httpx==0.28.1

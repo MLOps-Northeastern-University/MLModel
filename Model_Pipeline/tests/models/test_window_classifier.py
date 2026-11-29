@@ -199,3 +199,36 @@ def test_the_patient_baseline_trains_saves_and_predicts_the_same(tmp_path, famil
         np.testing.assert_array_equal(out.probs[label], loaded.predict(data).probs[label])
     plain, _ = fitted(family, params, data)
     assert not np.allclose(out.probs["state_now"], plain.predict(data).probs["state_now"])
+
+
+def hours_from(data, pid, first):
+    """pid's hours from first on, with only their windows: what a live service sends."""
+    w = data.windows[pid]
+    keep = (w.time_s // H) >= first
+    rows = (data.hours.participant_id == pid) & (data.hours.hour_index >= first)
+    return Windows(w.time_s[keep], w.worn[keep], w.signal[keep]), data.hours[rows], data.labels[rows]
+
+
+@pytest.mark.parametrize("family, params", FAMILIES)
+def test_scoring_new_hours_with_the_kept_sums_matches_scoring_every_window(family, params):
+    data = dataset()
+    model, _ = fitted(family, {**params, "baseline": {"mode": "rolling", "window_h": 4, "warmup_h": 1}}, data)
+    everything = model.predict(data.subset(["D"]))
+    w = data.windows["D"]
+    early = (w.time_s // H) < 6
+    kept = model.baseline_sums("D", Windows(w.time_s[early], w.worn[early], w.signal[early]))
+    assert kept.first_hour == 0 and kept.hours == 6 and kept.count[UNWORN_HOUR] == 0
+    windows, hours, labels = hours_from(data, "D", 6)
+    new = model.predict(Dataset(SPEC, hours, labels, windows={"D": windows}, history={"D": kept}))
+    for label in model.labels:
+        np.testing.assert_allclose(new.probs[label], everything.probs[label][6:], rtol=1e-6, atol=1e-9)
+    # Without the kept sums the new hours lean on the cohort instead, and score differently.
+    alone = model.predict(Dataset(SPEC, hours, labels, windows={"D": windows}))
+    assert not np.allclose(alone.probs["state_now"], everything.probs["state_now"][6:])
+
+
+def test_a_model_without_the_patient_baseline_keeps_nothing():
+    model, data = fitted(WindowLogistic, {})
+    assert model.baseline_sums("D", data.windows["D"]) is None
+    with pytest.raises(Exception, match="fitted"):
+        WindowLogistic(["state"], spec=SPEC).baseline_sums("D", data.windows["D"])
