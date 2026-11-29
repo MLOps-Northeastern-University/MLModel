@@ -138,36 +138,20 @@ resource "google_secret_manager_secret_iam_member" "api_firebase_web_api_key" {
 
 # ---- what only the scoring jobs read and write --------------------------------------------------
 
-# The registry: active.json and the released bundles (MODEL_REGISTRY).
+# The registry (MODEL_REGISTRY): check-drift reads which version is active, and its manifest and
+# stats.json (app/scoring/release.py). The engine, not the Backend, loads the model.
 resource "google_storage_bucket_iam_member" "scoring_models" {
   bucket = google_storage_bucket.buckets["models"].name
-  # Viewer: the jobs only read the active bundle. Only a training run or a rollback by hand
+  # Viewer: the jobs only read. Only a training run or a rollback by hand
   # (steps/register.py) writes to the registry, and backend-api gets no access to it at all.
   role   = "roles/storage.objectViewer"
   member = "serviceAccount:${google_service_account.backend_scoring.email}"
 }
 
 locals {
-  # The prefix every object's name has in an IAM condition. Both conditions below start from it.
+  # The prefix every object's name has in an IAM condition: the drift reports' below, and the
+  # engine's harnet10 grant (engine.tf).
   training_data_objects = "projects/_/buckets/${google_storage_bucket.buckets["training-data"].name}/objects"
-}
-
-# harnet10's weights (HARNET_DIR), and nothing else in the bucket: the licensed data lives there
-# too. A list is checked on the bucket, not an object, so the second line lets the jobs list this
-# folder only; copying the weights lists it first.
-resource "google_storage_bucket_iam_member" "scoring_harnet10" {
-  bucket = google_storage_bucket.buckets["training-data"].name
-  role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${google_service_account.backend_scoring.email}"
-
-  condition {
-    title = "harnet10-only"
-    expression = trimspace(<<-EOT
-      resource.name.startsWith("${local.training_data_objects}/harnet10/")
-      || api.getAttribute("storage.googleapis.com/objectListPrefix", "").startsWith("harnet10/")
-    EOT
-    )
-  }
 }
 
 # The nightly drift check's reports (DRIFT_REPORTS), which MLModel's drift.yml turns into issues.
