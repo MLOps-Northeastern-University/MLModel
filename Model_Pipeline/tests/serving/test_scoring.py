@@ -87,11 +87,29 @@ def test_the_current_hour_is_scored_so_far_and_kept_only_once_it_has_ended(engin
     assert store.get(PATIENT.id, DAY) is not None     # the hour before, cut as its past, is kept too
 
 
+def test_each_worn_window_comes_back_and_they_average_to_the_hour(engine):
+    """The care portal's timeline zooms in to single windows: each hour carries its worn windows'
+    P(OFF) if awake and P(asleep), and the hour's own are their averages, as the model builds them."""
+    scorer, chunks, _ = engine()
+    record(chunks, 2)
+    hour = scorer.score(PATIENT, [DAY + HOUR], now=DAY + 3 * HOUR).hours[0]
+    windows = hour.windows
+
+    assert len(windows["t"]) == len(windows["p_off"]) == len(windows["p_asleep"]) == hour.worn_windows == 360
+    assert windows["t"] == sorted(windows["t"]) and 0 <= windows["t"][0] and windows["t"][-1] < 3600
+    assert np.mean(windows["p_off"]) == pytest.approx(hour.outputs["p_off"], abs=1e-3)
+    assert np.mean(windows["p_asleep"]) == pytest.approx(hour.outputs["p_asleep"], abs=1e-3)
+    assert hour.to_dict()["windows"] == windows
+
+    so_far = scorer.score(PATIENT, [DAY + HOUR], now=DAY + HOUR + timedelta(minutes=30)).hours[0]
+    assert len(so_far.windows["t"]) == 360          # the chunks already cover the hour; the scores are so far
+
+
 def test_an_hour_with_no_worn_window_has_no_scores(engine):
     scorer, chunks, _ = engine()
     record(chunks, 1)
     empty = scorer.score(PATIENT, [DAY + 3 * HOUR], now=DAY + 5 * HOUR).hours[0]
-    assert empty.worn_windows == 0 and empty.probs is None and empty.outputs == {}
+    assert empty.worn_windows == 0 and empty.probs is None and empty.outputs == {} and empty.windows is None
     assert empty.to_dict()["worn"] is False
 
 
