@@ -170,7 +170,8 @@ for image in "$AIRFLOW_IMAGE" "$DATA_IMAGE" "$MODEL_IMAGE"; do docker pull -q "$
 # ---- 3. the files ----------------------------------------------------------------------------
 
 ARTIFACTS="$REPO/Model_Pipeline/artifacts"
-STATE="$BUCKET/state"
+# Not STATE: that's the DAG run's state below, and finish's keep_state would rsync to "failed/cache".
+STATE_DIR="$BUCKET/state"
 
 # What one run leaves for the next (each is small, or worth keeping: harnet10's features take
 # hours to compute on the full data).
@@ -181,17 +182,17 @@ restore_state() {
   for entry in "${KEPT[@]}"; do
     local name="${entry%%:*}" folder="${entry#*:}"
     mkdir -p "$folder"
-    gcloud storage rsync -r "$STATE/$name" "$folder" 2>/dev/null || true
+    gcloud storage rsync -r "$STATE_DIR/$name" "$folder" 2>/dev/null || true
   done
-  gcloud storage cp "$STATE/tuned_params.json" "$ARTIFACTS/tuned_params.json" 2>/dev/null || true
+  gcloud storage cp "$STATE_DIR/tuned_params.json" "$ARTIFACTS/tuned_params.json" 2>/dev/null || true
 }
 
 keep_state() {
   for entry in "${KEPT[@]}"; do
     local name="${entry%%:*}" folder="${entry#*:}"
-    [ -d "$folder" ] && gcloud storage rsync -r "$folder" "$STATE/$name"
+    [ -d "$folder" ] && gcloud storage rsync -r "$folder" "$STATE_DIR/$name"
   done
-  [ -f "$ARTIFACTS/tuned_params.json" ] && gcloud storage cp "$ARTIFACTS/tuned_params.json" "$STATE/tuned_params.json"
+  [ -f "$ARTIFACTS/tuned_params.json" ] && gcloud storage cp "$ARTIFACTS/tuned_params.json" "$STATE_DIR/tuned_params.json"
   return 0
 }
 
@@ -287,8 +288,7 @@ sys.path.insert(0, "/opt/airflow/dags")
 from alerts import send_email, send_slack
 subject, body = sys.argv[1:3]
 send_email(subject, body)
-send_slack(f"*{subject}*
-{body}")' "$1" "$2" || true
+send_slack(f"*{subject}*\n{body}")' "$1" "$2" || log "couldn't send \"$1\" (see the error above)"
 }
 
 log "waiting for Airflow to load $DAG"
@@ -319,6 +319,12 @@ DETAIL=""
 if [ "$STATE" != "success" ] && [ "$STATE" != "failed" ]; then
   STATE="failed"
   DETAIL="took longer than $MAX_RUN_HOURS hours"
+elif [ "$STATE" = "failed" ]; then
+  # The failed tasks' names only: CI prints result.json in this public repo's log, and an error's
+  # text can name participants. The errors themselves are in the task logs and the team's emails.
+  FAILED="$(airflow_cli tasks states-for-dag-run "$DAG" "$RUN_ID" -o json 2>/dev/null |
+    python3 -c "import json,sys; print(', '.join(t['task_id'] for t in json.load(sys.stdin) if t['state'] == 'failed'))" || true)"
+  DETAIL="failed at ${FAILED:-an unnamed task}; logs in runs/$RUN_ID/airflow-logs/"
 fi
 
 # ---- 6. after --------------------------------------------------------------------------------

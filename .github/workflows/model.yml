@@ -300,11 +300,29 @@ jobs:
             echo "- The Airflow UI's link is emailed to the team, with your Airflow login."
             echo "- MLflow: ${{ vars.MLFLOW_TRACKING_URI }}, experiment \`parkinsons-risk\`"
           } >> "$GITHUB_STEP_SUMMARY"
-      # The VM writes runs/<run id>/result.json when the DAG ends (startup.sh).
+      # The VM writes runs/<run id>/result.json when the DAG ends (startup.sh), before it deletes
+      # itself. A VM that's gone or stopped without one (a crash, a host error, its maximum run time)
+      # fails this after 3 checks in a row, instead of the job waiting out its six hours.
       - name: Wait for the run
+        env:
+          ZONE: ${{ steps.vm.outputs.zone }}
         run: |
           result="gs://$TEAM_PROJECT-training-data/runs/$RUN_ID/result.json"
-          while ! gcloud storage cat "$result" > /tmp/result.json 2>/dev/null; do sleep 60; done
+          ended=0
+          while ! gcloud storage cat "$result" > /tmp/result.json 2>/dev/null; do
+            status="$(gcloud compute instances describe "$VM" --project "$COMPUTE_PROJECT" --zone "$ZONE" \
+              --format='value(status)' 2>/dev/null || echo GONE)"
+            case "$status" in
+              GONE|STOPPING|STOPPED|TERMINATED|SUSPENDING|SUSPENDED) ended=$((ended + 1)) ;;
+              *) ended=0 ;;
+            esac
+            if [ "$ended" -ge 3 ]; then
+              echo "::error::The VM is $status and left no result: see runs/$RUN_ID/startup.log, or the VM's serial console"
+              echo "- Result: **the VM ended without a result** ($status)" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            sleep 60
+          done
           python3 -c "import json; r = json.load(open('/tmp/result.json')); print('result:', r)"
           state="$(python3 -c "import json; print(json.load(open('/tmp/result.json'))['state'])")"
           echo "- Result: **$state**" >> "$GITHUB_STEP_SUMMARY"
