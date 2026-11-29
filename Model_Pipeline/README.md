@@ -179,7 +179,7 @@ Then open <http://localhost:5001>, and leave the command running while you use i
 
 CI signs in to GCP as the `training` service account through Workload Identity Federation, so there's no key file. One training run at a time, across branches: the compute project has one GPU.
 
-**When it runs:** a merge into `main` that bumps `retrain.yaml`'s `request`; or by hand, on any branch, releasing only from `main`.
+**When it runs:** a merge into `main` that bumps `retrain.yaml`'s `request`; or by hand, from `main` only: GCP's sign-in turns other branches away ([`infra/ci_access.tf`](../infra/ci_access.tf)).
 
 **Asking for a training run:** [`config/retrain.yaml`](config/retrain.yaml). A PR that bumps its `request` asks CI to train once it merges into `main`, with the candidates, tuning, reason and machine it names; a merge that leaves `request` alone trains nothing, so docs and fixes never train. Every PR checks the file (`python -m model_pipeline.retrain_request check`), so a typo fails the PR, not the merge. On the merge, CI reads it with `python -m model_pipeline.retrain_request conf --before <the file in the commit before>`, which prints the run only when `request` changed.
 

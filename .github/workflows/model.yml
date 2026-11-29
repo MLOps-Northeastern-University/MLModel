@@ -5,8 +5,9 @@ name: Model
 #   - a merge into main that bumps Model_Pipeline/config/retrain.yaml's request trains with what
 #     it names (candidates, tune, reason, compute), and releases if every gate passes; a merge that
 #     leaves request alone trains nothing;
-#   - Actions -> Model -> Run workflow, on any branch, with the same choices (release only from
-#     main): a run by hand, or the Backend's on drift, which calls this through the API.
+#   - Actions -> Model -> Run workflow, from main only (GCP's sign-in turns other branches away,
+#     infra/ci_access.tf), with the same choices: a run by hand, or the Backend's on drift, which
+#     calls this through the API.
 #
 # Three jobs:
 #   settings   what to run, from retrain.yaml or the inputs
