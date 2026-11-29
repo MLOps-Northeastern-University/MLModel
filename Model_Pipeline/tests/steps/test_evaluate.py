@@ -103,7 +103,6 @@ def test_the_step_writes_the_files_and_passes_a_good_candidate(cfg):
     assert tracker.find("m").metrics["cv/state_now/off_auc_hi"] == [(None, 1.0)]
 
 
-@pytest.mark.skip(reason="SMOKE TEST: config/model.yaml's validation minimum is 0.0 for one run, reverted right after")
 def test_a_candidate_below_the_gate_is_marked_failed_not_raised(cfg):
     candidates = write_run(cfg, predictions(), {"cv/state_now/off_auc": 0.45})
     [c] = EvaluateModel(cfg, MemoryTracker()).run(candidates)

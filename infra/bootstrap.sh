@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sets up MedNOVA's deployment in a Google Cloud project, or checks one that's set up already:
-# Terraform's state bucket, the Backend's first image, infra/ and infra/compute/, the database
-# tables, then the status of each step that's done by hand. Each part is skipped when it's done
+# Terraform's state bucket, the Backend's and MLflow's first images, infra/ and infra/compute/, the
+# database tables, then the status of each step that's done by hand. Each part is skipped when it's done
 # already, so on the team's project it changes nothing.
 #
 #   infra/bootstrap.sh            set up, or finish setting up
@@ -15,7 +15,7 @@
 # With MLModel's five alert settings set too (ALERT_EMAIL, SMTP_HOST, SMTP_PORT, SMTP_USER,
 # SMTP_PASSWORD), the alert-emails and alert-smtp secrets are filled in when they're empty.
 #
-# Needs gcloud, terraform and python3; docker only to build the first image; gh to check GitHub.
+# Needs gcloud, terraform and python3; docker only to build the first images; gh to check GitHub.
 set -euo pipefail
 
 CHECK=0
@@ -105,6 +105,13 @@ alert_emails_setting() {
   else export TF_VAR_alert_emails_added=false; fi
 }
 
+# firebase_web_api_key_added (variables.tf) gives the API the backend-firebase-web-api-key secret, which
+# Terraform makes empty in a new project, and Cloud Run won't start a service whose secret has no version.
+firebase_key_setting() {
+  if secret_has_value backend-firebase-web-api-key; then unset TF_VAR_firebase_web_api_key_added
+  else export TF_VAR_firebase_web_api_key_added=false; fi
+}
+
 # The training VM's account is made in infra/compute/; until it exists, infra/'s grants to it can't be
 # applied. NOT_FOUND means it doesn't exist; without access to COMPUTE_PROJECT it's taken to exist.
 training_vm_exists() {
@@ -158,7 +165,17 @@ plan_and_apply() {
   ok "$label: applied"
 }
 
-# ---- 4. the Backend's first image ------------------------------------------------------------------
+# ---- 4. the first images: the Backend's and MLflow's ----------------------------------------------
+
+# The registry first, alone, and docker signed in to it, once: the rest of infra/ needs the images in it.
+REGISTRY_READY=0
+registry_ready() {
+  [ "$REGISTRY_READY" = 0 ] || return 0
+  command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "docker isn't running: start Docker, then run again"
+  terraform -chdir="$INFRA" apply -input=false -auto-approve -target=google_artifact_registry_repository.ml
+  gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+  REGISTRY_READY=1
+}
 
 # backend_run.tf makes the API and the jobs with this image, so it must exist before they do. After
 # that the Backend's deploy workflow replaces it on every merge to main.
@@ -167,25 +184,39 @@ IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/ml/api:$FIRST_TAG"
 say "The Backend's first image: ml/api:$FIRST_TAG"
 tf_init "$INFRA"
 alert_emails_setting
+firebase_key_setting
 if gcloud artifacts docker images describe "$IMAGE" >/dev/null 2>&1; then
   ok "it's in the registry"
 elif [ "$CHECK" = 1 ]; then
   todo "it isn't in the registry (run without --check)"
 else
   [ -d "$BACKEND_DIR/.git" ] || die "no Backend checkout at $BACKEND_DIR: clone it there, or set BACKEND_DIR"
-  command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "docker isn't running: start Docker, then run again"
+  registry_ready
   git -C "$BACKEND_DIR" cat-file -e "$FIRST_TAG^{commit}" 2>/dev/null || git -C "$BACKEND_DIR" fetch -q origin
-  # The registry first, alone: the rest of infra/ needs the image in it.
-  terraform -chdir="$INFRA" apply -input=false -auto-approve -target=google_artifact_registry_repository.ml
   # The MLModel commit the Backend's deploys bake in now (its deploy.yml).
   MLMODEL_REF="$(sed -n 's/^ *MLMODEL_REF: *//p' "$BACKEND_DIR/.github/workflows/deploy.yml" | head -n 1)"
   mkdir "$WORK/backend"
   git -C "$BACKEND_DIR" archive "$FIRST_TAG" | tar -x -C "$WORK/backend"
-  gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
   # Cloud Run's CPUs are amd64, whatever this machine's are.
   docker build --platform linux/amd64 --build-arg MLMODEL_REF="${MLMODEL_REF:-main}" -t "$IMAGE" "$WORK/backend"
   docker push "$IMAGE"
   ok "built from Backend $FIRST_TAG and pushed"
+fi
+
+# mlflow.tf runs the hosted MLflow from this image, and no workflow builds it: it's built here from
+# Model_Pipeline/mlflow/, under the tag mlflow.tf names.
+MLFLOW_TAG="$(sed -n 's#.*/ml/mlflow:\([^"]*\)".*#\1#p' "$INFRA/mlflow.tf")"
+MLFLOW_IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/ml/mlflow:$MLFLOW_TAG"
+say "MLflow's image: ml/mlflow:$MLFLOW_TAG"
+if gcloud artifacts docker images describe "$MLFLOW_IMAGE" >/dev/null 2>&1; then
+  ok "it's in the registry"
+elif [ "$CHECK" = 1 ]; then
+  todo "it isn't in the registry (run without --check)"
+else
+  registry_ready
+  docker build --platform linux/amd64 -t "$MLFLOW_IMAGE" "$REPO/Model_Pipeline/mlflow"
+  docker push "$MLFLOW_IMAGE"
+  ok "built from Model_Pipeline/mlflow/ and pushed"
 fi
 
 # ---- 5. Terraform: the team project, the training VMs' project, then the team project again -----
@@ -252,6 +283,15 @@ if [ -n "$(gcloud storage ls "gs://$PROJECT_ID-training-data/harnet10/" 2>/dev/n
 else
   todo "harnet10's weights into gs://$PROJECT_ID-training-data/harnet10/ (never in git, under their licence): gcloud storage cp -r <folder>/* gs://$PROJECT_ID-training-data/harnet10/"
 fi
+# The training data: the training VMs dvc pull from the remote Data_Pipeline/.dvc/config names.
+DVC_REMOTE="$(sed -n 's/^ *url *= *//p' "$REPO/Data_Pipeline/.dvc/config" | head -n 1)"
+if [ "$DVC_REMOTE" != "gs://$PROJECT_ID-training-data/cops-dvc" ]; then
+  todo "DVC's remote is $DVC_REMOTE, not this project's: in Data_Pipeline, dvc remote modify gcs url gs://$PROJECT_ID-training-data/cops-dvc, then commit .dvc/config"
+elif [ -n "$(gcloud storage ls "$DVC_REMOTE/" 2>/dev/null | head -n 1)" ]; then
+  ok "the DVC data is in training-data/cops-dvc/"
+else
+  todo "no DVC data in $DVC_REMOTE/: dvc push the data and the patient split from a machine that has them (Data_Pipeline/README.md, \"Data versioning (DVC)\")"
+fi
 for secret in alert-emails alert-smtp; do
   if secret_has_value "$secret"; then ok "$secret has a value"
   else todo "$secret is empty: run this again with MLModel's five alert settings set, or add it by hand (variables.tf, secrets.tf)"; fi
@@ -259,7 +299,7 @@ done
 if secret_has_value backend-firebase-web-api-key; then
   ok "backend-firebase-web-api-key has a value (firebase_web_api_key_added in variables.tf turns it on)"
 else
-  todo "backend-firebase-web-api-key is empty: the Firebase web app's key, then firebase_web_api_key_added = true (variables.tf). Without it new staff get no password email"
+  todo "backend-firebase-web-api-key is empty, so the API runs without it: add the Firebase web app's key (variables.tf, firebase_web_api_key_added), then run this again. Without it new staff get no password email"
 fi
 note "Firebase is its own project: the Backend's accounts get their roles there by hand (Backend docs/DEPLOY.md, \"Firebase is in its own project\")"
 

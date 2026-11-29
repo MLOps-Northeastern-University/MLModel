@@ -4,7 +4,7 @@ resource "google_storage_bucket" "buckets" {
   # training-data holds the DVC remote (cops-dvc/); models holds MLflow's files (mlflow/).
   for_each = toset(["training-data", "models"])
   # Bucket names are global across GCP, hence the project prefix: team17-mlops-neu-training-data
-  # and team17-mlops-neu-models. Both were made by hand first; imports.tf hands them to Terraform.
+  # and team17-mlops-neu-models. Both were made by hand first, then imported into Terraform's state.
   name     = "${var.project_id}-${each.key}"
   location = var.region
 

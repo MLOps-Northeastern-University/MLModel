@@ -66,8 +66,9 @@ resource "google_cloud_run_v2_service" "mlflow" {
 
     containers {
       # MLflow's version, then the number of our build of mlflow/Dockerfile. No workflow in this repo
-      # builds this image: after a change there it's built and pushed by hand under the next number,
-      # and the tag here is bumped so the next apply rolls out a new revision.
+      # builds this image: bootstrap.sh builds it in a new project, and after a change there it's built
+      # and pushed by hand under the next number, and the tag here is bumped so the next apply rolls
+      # out a new revision.
       image = "us-central1-docker.pkg.dev/${var.project_id}/ml/mlflow:3.17.2-3"
 
       resources {
@@ -83,6 +84,11 @@ resource "google_cloud_run_v2_service" "mlflow" {
       env {
         name  = "CLOUD_SQL_CONNECTION"
         value = google_sql_database_instance.main.connection_name
+      }
+      env {
+        # This project's models bucket: the image's default names the team's.
+        name  = "ARTIFACTS_DESTINATION"
+        value = "gs://${google_storage_bucket.buckets["models"].name}/mlflow"
       }
       env {
         name = "DB_PASSWORD"
