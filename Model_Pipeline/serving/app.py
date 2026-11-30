@@ -3,11 +3,13 @@
     GET  /healthz     the process answers (liveness)
     GET  /readyz      a model is loaded: 503 until then, so Cloud Run sends no traffic before
     GET  /v1/model    the version served, what it needs and predicts, the one before, the last check
-    POST /v1/score    score a patient's hours: {"patient": {"id", "affected_side"}, "hours": [...]}
+    POST /v1/score    score a patient's hours: {"patient": {"id", "affected_side"}, "hours": [...]};
+                      each hour comes back with its scores, whether it's final, and (for a model
+                      that scores windows) every worn 10-s window's P(OFF) if awake and P(asleep)
 
 Who may call it is Cloud Run's to enforce, before a request reaches this code: the service allows
-only the Backend's accounts (IAM) and only traffic from inside the project (internal ingress).
-Nothing here checks a caller, and nothing here is public.
+only the Backend's accounts (run.invoker, infra/engine.tf), and can be limited to traffic from
+inside the project too (engine_ingress). Nothing here checks a caller.
 
 Errors: 422 for a request it can't score as asked (and says why), 503 while no model is loaded,
 500 for anything else, logged with its traceback and answered without details.
