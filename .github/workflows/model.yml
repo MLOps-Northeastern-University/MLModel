@@ -9,12 +9,14 @@ name: Model
 #     infra/ci_access.tf), with the same choices: a run by hand, or the Backend's on drift, which
 #     calls this through the API.
 #
-# Three jobs:
+# Three jobs, and a fourth after a release:
 #   settings   what to run, from retrain.yaml or the inputs
 #   images     the Airflow, data and model images, built and pushed to Artifact Registry only when
 #              their folder changed (each is tagged with its folder's git tree hash)
 #   train      makes the VM (airflow/vm/create_vm.sh: a T4, else an L4, else whatever compute says,
 #              in the first zone GCP has one free), waits for its result in GCS, and deletes it
+#   deploy     deploy.yml: the engine serves the released version and passes its smoke test, or the
+#              version before goes back
 #
 # The VM runs the DAG in Airflow (airflow/vm/startup.sh) and logs to the team MLflow. The Airflow
 # UI's link is emailed to the team only: this repo is public, so it never appears in this log.
@@ -350,6 +352,19 @@ jobs:
         run: |
           pip install -q requests==2.33.0 PyYAML==6.0.2
           python -c "import os; from model_pipeline.alerts import notify; notify('[MedNOVA model] CI job failed', 'A CI step failed: making the VM, or waiting for the run (see the job).\n\nRun: ' + os.environ['RUN_URL'])"
+
+  # A run that released: check the engine serves the new version and passes its smoke test, and go
+  # back to the version before if it doesn't (deploy.yml, owner P4). Called here rather than on
+  # workflow_run, so it runs on main and GCP's sign-in lets it in. A release that a gate stopped fails
+  # train, so this doesn't run; a version already checked is skipped by deploy.py itself.
+  deploy:
+    name: Deploy the release
+    needs: [settings, train]
+    if: needs.settings.outputs.dag == 'model_pipeline' && fromJSON(needs.settings.outputs.dag_conf).release
+    uses: ./.github/workflows/deploy.yml
+    with:
+      action: verify
+    secrets: inherit
 
   # A data run that changed the data: the PR that records the new data version in git
   # (.github/scripts/open_data_pr.sh). A run longer than the train job's six hours gets its PR from
