@@ -15,7 +15,9 @@ For each call:
        sums are missing, or were computed with an orientation its bout no longer has, is cut and
        featurised again first.
     4. The model scores the hours; each comes back with its probabilities and the summaries the
-       model pipeline defines (P(OFF) if awake, P(asleep), P(any tremor)).
+       model pipeline defines (P(OFF) if awake, P(asleep), P(any tremor)). A model that scores
+       10-s windows also gives each worn window's P(OFF) if awake and P(asleep), so the care
+       portal's timeline can be zoomed in down to a single window.
     5. Every hour that has ended (plus the grace period) is kept with its sums, so it's the past of
        the next call and never cut again unless a late chunk arrives for it.
 
@@ -34,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from model_pipeline.core.data import Dataset, Windows
-from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT
+from model_pipeline.core.targets import ASLEEP, HOUR_INDEX, PARTICIPANT, STATE_GROUPS
 from model_pipeline.models import patient_baseline
 from model_pipeline.utils.logging_setup import get_logger
 from serving.chunks import ChunkStore
@@ -72,10 +74,14 @@ class HourScore:
     worn_windows: int
     probs: Optional[Dict[str, List[float]]]  # per label, per class; None for an hour with no worn window
     outputs: Dict[str, float]                # p_off, p_asleep, p_any_tremor, as the labels allow
+    # Each worn window of the hour, for a model that scores windows: "t" its start in seconds into
+    # the hour, and "p_off" and "p_asleep" as the labels allow. None for a model that doesn't.
+    windows: Optional[Dict[str, list]] = None
 
     def to_dict(self) -> dict:
         return {"hour": self.hour.isoformat(), "final": self.final, "worn": self.probs is not None,
-                "worn_windows": self.worn_windows, "probs": self.probs, **self.outputs}
+                "worn_windows": self.worn_windows, "probs": self.probs, **self.outputs,
+                "windows": self.windows}
 
 
 @dataclass(frozen=True)
@@ -213,7 +219,9 @@ class Scorer:
                                       count=hour_sums[0] if hour_sums else None,
                                       s1=hour_sums[1] if hour_sums else None,
                                       s2=hour_sums[2] if hour_sums else None))
-        scores = [self._hour_score(out, i, hour, int(cut[hour].worn.sum()), now) for i, hour in enumerate(wanted)]
+        by_hour = _windows_by_hour(out, pid, origin, wanted)
+        scores = [self._hour_score(out, i, hour, int(cut[hour].worn.sum()), now, by_hour.get(hour))
+                  for i, hour in enumerate(wanted)]
         logger.info("scored %d hour(s) of %s with %s", len(scores), pid, served.model_id,
                     extra={"event": "hours_scored", "patient": pid, "model_id": served.model_id,
                            "hours": len(scores), "final": sum(s.final for s in scores)})
@@ -256,7 +264,8 @@ class Scorer:
                 count[i], s1[i], s2[i] = c, a, b
         return patient_baseline.HourSums(int((hours[0] - origin) / HOUR) if hours else 0, count, s1, s2)
 
-    def _hour_score(self, out, row: int, hour: datetime, worn: int, now: datetime) -> HourScore:
+    def _hour_score(self, out, row: int, hour: datetime, worn: int, now: datetime,
+                    windows: Optional[Dict[str, list]] = None) -> HourScore:
         final = self._final(hour, now)
         if not worn:
             return HourScore(hour, final, 0, None, {})
@@ -268,4 +277,30 @@ class Scorer:
             outputs["p_asleep"] = round(float(out.p_asleep("sleep_now")[row]), 6)
         if "tremor_now" in out.labels:
             outputs["p_any_tremor"] = round(1.0 - float(out.probs["tremor_now"][row][0]), 6)
-        return HourScore(hour, final, worn, probs, outputs)
+        return HourScore(hour, final, worn, probs, outputs, windows)
+
+
+def _windows_by_hour(out, pid: str, origin: datetime, hours: List[datetime]) -> Dict[datetime, Dict[str, list]]:
+    """Each asked-for hour's worn windows, from the model's window outputs: start (seconds into the
+    hour), P(OFF) if awake (the OFF states' sum, as the hour's p_off) and P(asleep). Empty for a
+    model without window outputs."""
+    scored = (out.windows or {}).get(pid)
+    if scored is None or not len(scored.time_s):
+        return {}
+    probs = scored.probs
+    p_off = probs["state_now"][:, list(STATE_GROUPS["off"])].sum(axis=1) if "state_now" in probs else None
+    p_asleep = probs["sleep_now"][:, ASLEEP] if "sleep_now" in probs else None
+    seconds = np.asarray(scored.time_s, dtype=float)
+    result = {}
+    for hour in hours:
+        lo = (hour - origin).total_seconds()
+        inside = np.flatnonzero((seconds >= lo) & (seconds < lo + 3600))
+        if not len(inside):
+            continue
+        windows = {"t": np.round(seconds[inside] - lo, 1).tolist()}
+        if p_off is not None:
+            windows["p_off"] = np.round(p_off[inside], 4).tolist()
+        if p_asleep is not None:
+            windows["p_asleep"] = np.round(p_asleep[inside], 4).tolist()
+        result[hour] = windows
+    return result

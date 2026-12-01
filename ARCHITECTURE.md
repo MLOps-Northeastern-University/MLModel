@@ -201,6 +201,11 @@ _Decided · Owner: Sam Selvaraj · Date: 2026-11-13, built 2026-11-18_
 **Decision:** On the server, in the Backend (Backend `app/scoring/`): each hour, it scores every Parkinson's patient's new hours with the version the registry's `active.json` names, with the model pipeline's own code, and stores the predictions the care portal shows. Any model family fits: the Backend builds the inputs the saved model lists.
 **Why:** MODEL.md, "On the phone", update of 2026-11-13: the model is built and checked in Python, and the server runs that exact code; the transformer's state would be the hard part of a phone export. On CPU, v1 scores an hour of one patient's watch data in about 1.5 s.
 
+_Changed · Owner: Sam Selvaraj · Date: 2026-11-29_
+
+**Decision:** On the server, in the **inference engine** (`Model_Pipeline/serving/`): a private Cloud Run service, `engine` (`infra/engine.tf`), that only the Backend's accounts may call. It keeps the registry's active version loaded (and switches to a new one, or back, by itself within a minute), reads the watch chunks the Backend copies to the watch bucket, and scores whatever hours it's asked for, including the hour so far. Each hour comes back with every worn 10-s window's scores too, for the care portal's timeline zoomed in. The Backend asks it at each patient's pace, 1 to 60 minutes (`infra/scoring.tf`: a once-a-minute dispatch and a Cloud Tasks queue); `score-hours` is now only a backstop. The Backend no longer loads the model.
+**Why:** loading the model in an hourly job (4 GB, about a minute to start) couldn't score the hour so far every minute, which Live mode needs. The engine keeps each finished hour's summary (its windows' wear and orientation, and the feature sums the patient baseline reads), so scoring another minute costs about a second, with exactly the scores of scoring every window again (tests check this). A new model needs no Backend change, and the engine holds no database access.
+
 ## 9. Drift monitoring
 
 _Owner: TBD · Decide by: TBD_

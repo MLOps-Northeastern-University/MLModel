@@ -33,7 +33,7 @@ From Careportal's monitoring types (`src/features/monitoring/model/monitoring.ts
 
 Each score should also carry the model version that made it, for the registry, rollback and drift.
 
-**Today:** the Backend scores each hour with the released model (2026-11-18, Backend `app/scoring/`): P(OFF) if awake, P(asleep), P(any tremor) and every class, per hour. The portal's OFF hours use P(OFF and awake). Its monitoring endpoints still fill the tremor line with OFF risk × 4, with no band, and dyskinesia as 0, until they read the tremor and dyskinesia outputs too.
+**Today:** the inference engine (2026-11-29, `Model_Pipeline/serving/`, ARCHITECTURE.md section 8) scores each patient's hours with the released model at their pace (1 to 60 minutes): P(OFF) if awake, P(asleep), P(any tremor) and every class, per hour, and the same per worn 10-s window, which the portal's timeline shows zoomed in (10-minute steps for the day, down to single windows). Earlier (2026-11-18) the Backend scored each hour itself, in `app/scoring/`. The portal's OFF hours use P(OFF and awake). Its monitoring endpoints still fill the tremor line with OFF risk × 4, with no band, and dyskinesia as 0, until they read the tremor and dyskinesia outputs too.
 
 ## 2. Definitions
 
@@ -565,8 +565,8 @@ Which paper's factors, and how drug names in COPS map to them.
 - **Tiebreak** if a shared trunk and a separate in-1-hour copy score the same.
 - **OFF threshold** for counting daily OFF hours.
 - ~~**Runtime,** including the KV cache, until the conversion spike runs.~~ No phone runtime: the model runs on the server (2026-11-13, see On the phone).
-- **Server details:** ~~where it runs~~ in the Backend's scoring jobs (2026-11-18, Backend `app/scoring/`), from the raw watch chunks the phone uploads. Still open: where the Backend is deployed (Cloud Run, for example), and how the uploads are kept private.
-- ~~**`score_past_h`:** how much past each scored hour sees live (8 h for now).~~ The Backend gives each scored hour the 7 days before it (the patient baseline's week), which covers it.
+- **Server details:** ~~where it runs~~ in the Backend's scoring jobs (2026-11-18, Backend `app/scoring/`), from the raw watch chunks the phone uploads. Still open: where the Backend is deployed (Cloud Run, for example), and how the uploads are kept private. **Update 2026-11-29:** settled. The inference engine (`Model_Pipeline/serving/`, Cloud Run `engine`) scores, from a copy of the chunks in the private watch bucket; only the Backend's accounts may call it (ARCHITECTURE.md section 8).
+- ~~**`score_past_h`:** how much past each scored hour sees live (8 h for now).~~ The Backend gives each scored hour the 7 days before it (the patient baseline's week), which covers it. **Update 2026-11-29:** the engine gives each scored hour the patient baseline's 7 days as kept sums per hour, and orientation the day before; a model that reads more past (the transformer's 8 h) would need the engine to pass its windows too, as it supports only models that read windows today.
 - **Check-in scoring:** the "with check-ins" validation score isn't run yet.
 - **Tremor uncertainty band** on Careportal's timeline, from the predicted 0, 1, 2 probabilities.
 
