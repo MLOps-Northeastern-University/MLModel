@@ -174,7 +174,7 @@ Then open <http://localhost:5001>, and leave the command running while you use i
 
 1. **What to run:** from `config/retrain.yaml` on a merge into `main`, or from the inputs of Actions → Model → Run workflow (which the Backend also calls on drift).
 2. **The images:** the Airflow, data and model images (the model's with PyTorch's CUDA build), each tagged with its folder's git tree hash and built only when that folder changed.
-3. **The VM:** made in the compute project ([`airflow/vm/create_vm.sh`](../airflow/vm/create_vm.sh)), trying machines and zones until GCP has one free: a T4 first, then an L4, in every zone GCP offers them in our four regions, us-central1 first; or an e2 machine for `compute: cpu`. The VM runs the DAG in Airflow ([`airflow/vm/startup.sh`](../airflow/vm/startup.sh)), logged to the hosted MLflow, and deletes itself when it ends.
+3. **The VM:** made in the compute project ([`airflow/vm/create_vm.sh`](../airflow/vm/create_vm.sh)), trying machines and zones until GCP has one free: a T4 first, then an L4, in every zone GCP offers them in our four regions, us-central1 first; or an n1 machine without a GPU for `compute: cpu`. The VM runs the DAG in Airflow ([`airflow/vm/startup.sh`](../airflow/vm/startup.sh)), logged to the hosted MLflow, and deletes itself when it ends.
 4. **The result:** CI waits for the VM's `result.json` in GCS and passes or fails with it. The Airflow UI's link goes to the team by email, never into this public log.
 
 CI signs in to GCP as the `training` service account through Workload Identity Federation, so there's no key file. One training run at a time, across branches: the compute project has one GPU.

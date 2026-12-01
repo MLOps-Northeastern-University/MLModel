@@ -45,12 +45,12 @@ on:
         type: boolean
         default: false
       compute:
-        description: "gpu: a T4, else an L4. t4 or l4: that GPU only. cpu: an e2 machine"
+        description: "gpu: a T4, else an L4. t4 or l4: that GPU only. cpu: an n1 machine, no GPU"
         type: choice
         options: [gpu, cpu, t4, l4]
         default: gpu
       machine_type:
-        description: "Optional: a machine type of that kind (n1-standard-16, e2-standard-16)"
+        description: "Optional: a machine type of that kind (n1-standard-16)"
         type: string
         default: ""
       zone:
@@ -291,8 +291,14 @@ jobs:
           COMPUTE: ${{ needs.settings.outputs.compute }}
           MACHINE_TYPE: ${{ needs.settings.outputs.machine_type }}
           ONLY_ZONE: ${{ needs.settings.outputs.zone }}
+        # pipefail: without it the pipe's status is tail's, and a VM that was never made passes here.
         run: |
+          set -o pipefail
           zone="$(bash airflow/vm/create_vm.sh "$VM" "$COMPUTE" /tmp/vm/metadata "$MACHINE_TYPE" "$ONLY_ZONE" | tail -n 1)"
+          if [ -z "$zone" ]; then
+            echo "::error::create_vm.sh made no VM (its log above says why)"
+            exit 1
+          fi
           echo "zone=$zone" >> "$GITHUB_OUTPUT"
           {
             echo "### Training run \`$RUN_ID\`"
