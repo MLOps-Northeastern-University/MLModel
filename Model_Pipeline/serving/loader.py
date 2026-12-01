@@ -89,12 +89,19 @@ def _now() -> str:
 def fetch_folder(location: str, target: Path) -> None:
     """Copy a folder (local, or a gs:// prefix) to target, which is replaced only once it's complete."""
     fs, root = register._fs(location)
-    if not fs.isdir(root):
-        raise BundleError(f"{location} isn't there")
     root = root.rstrip("/")
+    # Listed, not looked up: the engine's grants cover a folder's objects and listing it
+    # (infra/engine.tf), but not an object named like the bare folder, which isdir looks up first
+    # and reads a refusal as "not a folder".
+    try:
+        remotes = [r for r in fs.find(root) if r.rstrip("/") != root]
+    except OSError as exc:
+        raise BundleError(f"{location} can't be listed: {exc}") from exc
+    if not remotes:
+        raise BundleError(f"{location} isn't there")
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.part")
     try:
-        for remote in fs.find(root):
+        for remote in remotes:
             local = tmp / remote[len(root):].lstrip("/")
             local.parent.mkdir(parents=True, exist_ok=True)
             fs.get_file(remote, str(local))
