@@ -12,7 +12,7 @@ from model_pipeline import alerts
 
 # Every environment variable alerts.py reads. A developer's shell or the CI job may have real ones set.
 ALERT_SETTINGS = ["ALERT_EMAIL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD",
-                  "SLACK_WEBHOOK_URL"]
+                  "SLACK_WEBHOOK_URL", "OPS_ALERTS_TOPIC", "GITHUB_RUN_ID", "GITHUB_REPOSITORY"]
 
 
 @pytest.fixture(autouse=True)
@@ -148,3 +148,76 @@ def test_notify_uses_only_the_channels_turned_on(monkeypatch, smtp, slack):
 
     alerts.notify("subject", "body", {"alerts": {"email_enabled": True, "slack_enabled": False}})
     assert len(smtp["sent"]) == 1 and len(slack) == 1
+
+
+class _Session:
+    """Stands in for google.auth's AuthorizedSession: keeps what would be published."""
+
+    posted = []
+
+    def __init__(self, credentials):
+        pass
+
+    def post(self, url, json=None, timeout=None):
+        _Session.posted.append((url, json))
+
+        class Reply:
+            def raise_for_status(self):
+                pass
+
+        return Reply()
+
+
+@pytest.fixture
+def pubsub(monkeypatch):
+    import base64
+    import json
+
+    import google.auth
+    import google.auth.transport.requests
+
+    _Session.posted = []
+    monkeypatch.setattr(google.auth, "default", lambda scopes=None: (object(), "project"))
+    monkeypatch.setattr(google.auth.transport.requests, "AuthorizedSession", _Session)
+
+    def published():
+        return [json.loads(base64.b64decode(body["messages"][0]["data"]))["alert"] for _, body in _Session.posted]
+
+    return published
+
+
+def test_the_admin_area_feed_is_skipped_without_its_topic(pubsub):
+    assert alerts.send_feed("[Model pipeline] Bias gate failed", "gap 0.18") is False
+    assert pubsub() == []
+
+
+def test_a_failure_is_published_open_and_a_release_closed(monkeypatch, pubsub):
+    monkeypatch.setenv("OPS_ALERTS_TOPIC", "projects/p/topics/ops-alerts")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/MLModel")
+    assert alerts.send_feed("[Model pipeline] Bias gate failed", "gap 0.18 > 0.15")
+    assert alerts.send_feed("[MedNOVA model] parkinsons-risk v2 released", "window_logistic")
+    failed, released = pubsub()
+    assert _Session.posted[0][0] == "https://pubsub.googleapis.com/v1/projects/p/topics/ops-alerts:publish"
+    assert (failed["severity"], failed["state"]) == ("warning", "open")
+    assert failed["key"] == "model-123-model-pipeline--bias-gate-failed"
+    assert failed["url"] == "https://github.com/org/MLModel/actions/runs/123"
+    assert (released["severity"], released["state"]) == ("info", "closed")
+
+
+def test_a_feed_that_cannot_publish_does_not_raise(monkeypatch):
+    import google.auth
+
+    monkeypatch.setenv("OPS_ALERTS_TOPIC", "projects/p/topics/ops-alerts")
+
+    def no_login(scopes=None):
+        raise google.auth.exceptions.DefaultCredentialsError("no credentials")
+
+    monkeypatch.setattr(google.auth, "default", no_login)
+    assert alerts.send_feed("subject", "body") is False
+
+
+def test_notify_also_publishes_to_the_feed(monkeypatch, pubsub, smtp, slack):
+    monkeypatch.setenv("OPS_ALERTS_TOPIC", "projects/p/topics/ops-alerts")
+    alerts.notify("[Model pipeline] Validation gate failed", "off_auc 0.48 < 0.5")
+    assert [a["title"] for a in pubsub()] == ["[Model pipeline] Validation gate failed"]
