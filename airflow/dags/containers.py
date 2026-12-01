@@ -38,6 +38,7 @@ HARNET_DIR = os.environ.get("HARNET_DIR", "/srv/mednova/harnet10")
 # Handed from Airflow's environment to every container, when set.
 PASSED_ON = [
     "ALERT_EMAIL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SLACK_WEBHOOK_URL",   # alerts
+    "OPS_ALERTS_TOPIC",                                                     # the care portal's admin area
     "MLFLOW_TRACKING_URI", "MODEL_MLFLOW_GOOGLE_AUTH",                                          # MLflow
     "MODEL_REGISTRY",                                                                           # the registry
     # Another config for this machine, as a path inside the container (a test with fewer participants).

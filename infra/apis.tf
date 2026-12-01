@@ -20,6 +20,7 @@ resource "google_project_service" "apis" {
     "cloudtasks",     # the scoring queue: one task per patient due (scoring.tf)
     "logging",        # the Backend's and the jobs' logs
     "monitoring",     # uptime checks, alert emails and the dashboard
+    "pubsub",         # system alerts to the care portal's admin area (alerts_feed.tf)
   ])
   service = "${each.key}.googleapis.com"
 

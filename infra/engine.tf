@@ -273,7 +273,7 @@ resource "google_service_account_iam_member" "ci_acts_as_engine" {
 resource "google_monitoring_alert_policy" "engine_errors" {
   display_name          = "The inference engine is failing requests"
   combiner              = "OR"
-  notification_channels = google_monitoring_notification_channel.email[*].id
+  notification_channels = local.alert_channels
 
   conditions {
     display_name = "5 or more 5xx answers in 5 minutes"
