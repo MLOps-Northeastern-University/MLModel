@@ -149,3 +149,44 @@ def test_settings_come_from_the_environment_and_bad_ones_stop_the_start():
                        ({"MODEL_REGISTRY": "/r", "ENGINE_MODEL_FAMILY": "a/b"}, "ENGINE_MODEL_FAMILY")):
         with pytest.raises(ConfigError, match=match):
             Settings.from_env(env)
+
+
+class _ListOnly:
+    """A store that lets the engine list a folder and read its files, but refuses a lookup of the
+    bare folder name, as GCS does for the engine's prefix-scoped grants (infra/engine.tf)."""
+
+    def __init__(self, fs):
+        self.fs = fs
+
+    def isdir(self, path):
+        raise PermissionError("403: no access to an object named like the folder")
+
+    info = isdir
+
+    def find(self, path):
+        return self.fs.find(path)
+
+    def get_file(self, remote, local):
+        self.fs.get_file(remote, local)
+
+
+def test_a_folder_that_can_be_listed_but_not_looked_up_by_name_is_fetched(tmp_path, monkeypatch):
+    import fsspec
+    local = fsspec.filesystem("file")
+    source = tmp_path / "harnet10"
+    (source / "weights").mkdir(parents=True)
+    (source / "weights" / "model.pt").write_bytes(b"weights")
+    (source / "hubconf.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(loader.register, "_fs",
+                        lambda location: (_ListOnly(local), local._strip_protocol(str(location))))
+
+    loader.fetch_folder(str(source), tmp_path / "cache" / "harnet10")
+
+    assert (tmp_path / "cache" / "harnet10" / "weights" / "model.pt").read_bytes() == b"weights"
+    assert (tmp_path / "cache" / "harnet10" / "hubconf.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_a_missing_folder_is_refused_and_leaves_nothing_behind(tmp_path):
+    with pytest.raises(BundleError, match="isn't there"):
+        loader.fetch_folder(str(tmp_path / "nowhere"), tmp_path / "cache" / "nowhere")
+    assert not (tmp_path / "cache" / "nowhere").exists()
