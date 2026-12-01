@@ -124,8 +124,8 @@ def test_a_failed_smoke_test_rolls_back_too(tmp_path, chunks, sent):
 
     def broken_for_v2(version, hour):
         probs = {"state_now": [[0.9, 0.9, 0, 0, 0, 0, 0]]} if version == 2 else PROBS
-        return {"version": version, "hours": [{"hour": hour.isoformat(), "worn": True, "worn_windows": 360,
-                                                "probs": probs, "p_off": 0.3}]}
+        scored = {"hour": hour.isoformat(), "worn": True, "worn_windows": 360, "probs": probs, "p_off": 0.3}
+        return {"version": version, "hours": [scored]}
     outcome = deployer(family_dir, FakeEngine(family_dir, chunks, body=broken_for_v2), chunks).run("deploy", 2)
     assert not outcome.ok and outcome.live == 1 and active_version(family_dir) == 1
     assert "isn't a probability" in records(family_dir)[0]["error"]
