@@ -18,6 +18,8 @@ locals {
     SCORING_QUEUE        = google_cloud_tasks_queue.scoring.id
     INTERNAL_URL         = local.api_url
     INTERNAL_CALLER      = google_service_account.backend_scheduler.email
+    # So the admin area links each release to its MLflow run (Careportal Monitoring)
+    MLFLOW_URL = google_cloud_run_v2_service.mlflow.uri
   }
 
   # And the jobs: score-hours asks the engine, end-and-purge copies any chunk missing from the

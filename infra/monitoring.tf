@@ -73,7 +73,7 @@ resource "google_monitoring_uptime_check_config" "api" {
 resource "google_monitoring_alert_policy" "api_down" {
   display_name          = "The API is down"
   combiner              = "OR"
-  notification_channels = google_monitoring_notification_channel.email[*].id
+  notification_channels = local.alert_channels
 
   conditions {
     display_name = "/health fails from 2 of the 3 regions"
@@ -111,7 +111,7 @@ resource "google_monitoring_alert_policy" "api_down" {
 resource "google_monitoring_alert_policy" "api_errors" {
   display_name          = "The API is failing requests"
   combiner              = "OR"
-  notification_channels = google_monitoring_notification_channel.email[*].id
+  notification_channels = local.alert_channels
 
   conditions {
     display_name = "5 or more 5xx answers in 5 minutes"
@@ -148,7 +148,7 @@ resource "google_monitoring_alert_policy" "api_errors" {
 resource "google_monitoring_alert_policy" "job_failed" {
   display_name          = "A Backend job failed"
   combiner              = "OR"
-  notification_channels = google_monitoring_notification_channel.email[*].id
+  notification_channels = local.alert_channels
 
   conditions {
     display_name = "A job's run failed"
@@ -191,7 +191,7 @@ resource "google_monitoring_alert_policy" "job_failed" {
 resource "google_monitoring_alert_policy" "scoring_stopped" {
   display_name          = "Scoring stopped"
   combiner              = "OR"
-  notification_channels = google_monitoring_notification_channel.email[*].id
+  notification_channels = local.alert_channels
 
   # Paused on purpose (variables.tf, scoring_paused): no alert.
   enabled = !var.scoring_paused

@@ -1,4 +1,4 @@
-"""Email and Slack alerts for failed runs and failed gates.
+"""Email, Slack and admin-area alerts for failed runs, failed gates and releases.
 
 Copied from the data pipeline, with the same environment variables, so one
 set of GitHub secrets serves both. Credentials come from environment
@@ -6,8 +6,11 @@ variables, never from the code or config. Alert failures are logged but never
 crash the pipeline, so a broken webhook cannot hide the original error.
 """
 
+import base64
+import json
 import os
 import smtplib
+import time
 from email.message import EmailMessage
 
 import requests
@@ -76,6 +79,45 @@ def send_slack(text):
         return False
 
 
+def send_feed(subject, body, severity=None):
+    """Publish the alert to OPS_ALERTS_TOPIC (infra/alerts_feed.tf), which the care portal's admin area
+    shows (Backend POST /internal/alerts), as the machine's own Google account (the training VM's, or CI's).
+
+    A failure ("failed" in the subject) or a rollback is a warning, kept open until an admin acknowledges it;
+    anything else, a release or a finished run, is information, closed at once. Skipped without the topic.
+
+    Returns:
+        bool: True if Pub/Sub took the message, False if the topic isn't set or publishing failed.
+    """
+    topic = os.environ.get("OPS_ALERTS_TOPIC")
+    if not topic:
+        logger.info("Admin-area alert skipped: OPS_ALERTS_TOPIC not set")
+        return False
+    if severity is None:
+        lowered = subject.lower()
+        severity = "warning" if "failed" in lowered or "rolled back" in lowered else "info"
+    run = os.environ.get("GITHUB_RUN_ID")
+    url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ['GITHUB_REPOSITORY']}"
+           f"/actions/runs/{run}") if run and os.environ.get("GITHUB_REPOSITORY") else None
+    slug = "".join(c if c.isalnum() else "-" for c in subject.lower()).strip("-")[:80]
+    alert = {"key": f"model-{run or int(time.time())}-{slug}", "title": subject[:200], "detail": body[:1000],
+             "severity": severity, "state": "open" if severity == "warning" else "closed", "url": url}
+    try:
+        import google.auth
+        from google.auth.transport.requests import AuthorizedSession
+
+        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/pubsub"])
+        data = base64.b64encode(json.dumps({"alert": alert}).encode()).decode()
+        AuthorizedSession(credentials).post(f"https://pubsub.googleapis.com/v1/{topic}:publish",
+                                            json={"messages": [{"data": data}]}, timeout=15).raise_for_status()
+        logger.info("Admin-area alert published")
+        return True
+    # No Google login on this machine, or Pub/Sub refused: logged, never raised, like the other channels.
+    except Exception as exc:
+        logger.error("Admin-area alert failed: %s", exc)
+        return False
+
+
 def notify(subject, body, cfg=None):
     """Send an alert through every enabled channel."""
     # Without a config, or with one that has no alerts section, both channels are tried; each still needs
@@ -89,3 +131,5 @@ def notify(subject, body, cfg=None):
     if settings.get("slack_enabled"):
         # The subject in bold and the body in a code block, so stack traces and metric lists keep their spacing.
         send_slack(f"*{subject}*\n```{body}```")
+    # The admin area's feed needs no setting of its own beyond OPS_ALERTS_TOPIC: it's skipped without it.
+    send_feed(subject, body)

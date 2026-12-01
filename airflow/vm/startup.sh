@@ -246,6 +246,7 @@ SMTP_PORT=$(smtp port)
 SMTP_USER=$(smtp user)
 SMTP_PASSWORD=$(smtp password)
 SLACK_WEBHOOK_URL=$(secret alert-slack-webhook)
+OPS_ALERTS_TOPIC=projects/${TEAM_PROJECT}/topics/ops-alerts
 EOF
 chmod 600 "$AIRFLOW/.env"
 mkdir -p "$AIRFLOW/logs" && chown -R 50000:0 "$AIRFLOW/logs"
