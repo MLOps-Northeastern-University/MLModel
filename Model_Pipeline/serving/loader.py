@@ -11,9 +11,10 @@ redeploy:
 
 The checks, in order: the bundle's model folder matches the SHA-256 in its manifest (export wrote
 it, nothing changed it since); harnet10's weights here are the ones it was trained with; the
-engine can build every input it needs; and it scores an hour of made-up windows to probabilities
-that are finite and add up to 1. The bundles hold no recorded test cases yet, so that last check
-shows the model runs as a model should, not that it gives the numbers it gave in training.
+engine can build every input it needs; it scores an hour of made-up windows to probabilities
+that are finite and add up to 1; and, for a bundle with a reference.json (steps/reference.py,
+every release exported since it was added), those probabilities are the ones the model gave at
+export, within its atol. An older bundle without one gets the first four checks only.
 
     holder = ModelHolder(Settings.from_env())
     holder.start()                  # loads the active version, then checks in the background
@@ -31,13 +32,10 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Tuple
 
 import numpy as np
-import pandas as pd
 
-from model_pipeline.core.data import Dataset, Windows
-from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT
 from model_pipeline.models import registry as model_registry
 from model_pipeline.models.motor_causal_transformer.harnet import WEIGHTS, default_device, feature_cache
-from model_pipeline.steps import register
+from model_pipeline.steps import reference, register
 from model_pipeline.steps.export import folder_sha256
 from model_pipeline.utils.logging_setup import get_logger
 from serving.settings import Settings
@@ -46,7 +44,7 @@ logger = get_logger(__name__)
 
 # The inputs the engine can build today (serving/inputs.py). A model needing another is refused.
 SUPPORTED_NEEDS = ("windows",)
-SELF_TEST_PARTICIPANT = "engine-self-test"
+SELF_TEST_PARTICIPANT = reference.PARTICIPANT_ID
 # A version that failed isn't tried again on every check, only after this long (or once another is active).
 FAILED_RETRY_SECONDS = 600
 
@@ -134,15 +132,8 @@ def self_test(model, supported: Iterable[str] = SUPPORTED_NEEDS) -> None:
     if missing:
         raise BundleError(f"{model.family} needs {missing}, which this engine can't build yet "
                           f"(it builds {sorted(supported)})")
-    hours = pd.DataFrame({PARTICIPANT: [SELF_TEST_PARTICIPANT], HOUR_INDEX: [0]})
-    windows = None
-    if "windows" in model.needs:
-        spec = model.spec
-        rng = np.random.default_rng(0)
-        time_s = np.arange(0, 3600, 120.0)                          # 30 windows, every 2 minutes
-        signal = (rng.normal(size=(len(time_s), spec.axes, spec.samples)) * 0.01).astype(np.float32)
-        windows = {SELF_TEST_PARTICIPANT: Windows(time_s, np.ones(len(time_s), bool), signal)}
-    out = model.predict(Dataset(model.spec, hours, pd.DataFrame(index=hours.index), windows=windows))
+    # The same made-up hour export recorded reference.json on (30 windows, every 2 minutes).
+    out = model.predict(reference.reference_input(model.spec))
     for label in model.labels:
         p = np.asarray(out.probs[label], dtype=float)
         if p.shape[0] != 1 or not np.isfinite(p).all() or not np.allclose(p.sum(axis=1), 1.0, atol=1e-6):
@@ -168,6 +159,12 @@ def load_version(settings: Settings, version: int, supported: Iterable[str] = SU
         feature_cache(default_device(), manifest["harnet10_sha256"])   # raises on other weights
     model = model_registry.load(folder / "model")
     self_test(model, supported)
+    reference_file = folder / reference.FILE
+    if reference_file.is_file():
+        try:
+            reference.check(model, json.loads(reference_file.read_text(encoding="utf-8")))
+        except reference.ReferenceMismatch as exc:
+            raise BundleError(f"v{version} doesn't give the numbers it gave at export: {exc}") from exc
     stats_file = folder / "stats.json"
     return LoadedModel(version=version, model_id=manifest.get("model_id") or f"{settings.family}-v{version}",
                        candidate=manifest.get("candidate", ""), model=model, manifest=manifest,
