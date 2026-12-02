@@ -229,9 +229,32 @@ resource "google_monitoring_alert_policy" "scoring_stopped" {
 # ---- the dashboard ------------------------------------------------------------------------------
 
 locals {
-  api_filter = "resource.type=\"cloud_run_revision\" AND resource.label.service_name=\"${google_cloud_run_v2_service.api.name}\""
+  api_filter    = "resource.type=\"cloud_run_revision\" AND resource.label.service_name=\"${google_cloud_run_v2_service.api.name}\""
+  engine_filter = "resource.type=\"cloud_run_revision\" AND resource.label.service_name=\"${google_cloud_run_v2_service.engine.name}\""
+  # Cloud SQL names a database instance <project>:<instance>.
+  database_filter = "resource.type=\"cloudsql_database\" AND resource.label.database_id=\"${var.project_id}:${google_sql_database_instance.main.name}\""
+  queue_filter    = "resource.type=\"cloud_tasks_queue\" AND resource.label.queue_id=\"${google_cloud_tasks_queue.scoring.name}\""
+  feed_filter     = "resource.type=\"pubsub_subscription\" AND resource.label.subscription_id=\"${google_pubsub_subscription.ops_alerts_to_api.name}\""
 
-  # Each tile is a chart of one or more metric lines, with its own aggregation.
+  # The top rows, so the state of things shows at a glance: each alert's chart (red while it's open),
+  # and the incidents still open.
+  dashboard_alerts = [
+    google_monitoring_alert_policy.api_down,
+    google_monitoring_alert_policy.api_errors,
+    google_monitoring_alert_policy.engine_errors,
+    google_monitoring_alert_policy.job_failed,
+    google_monitoring_alert_policy.scoring_stopped,
+  ]
+  dashboard_health = concat(
+    [for policy in local.dashboard_alerts : { title = policy.display_name, alertChart = { name = policy.name } }],
+    # The incident list takes alertPolicies/<id>, without the project an alert chart takes.
+    [{ title = "Open incidents", incidentList = {
+      policyNames = [for policy in local.dashboard_alerts : regex("alertPolicies/[0-9]+$", policy.name)]
+    } }],
+  )
+
+  # Then the charts. Each is one or more metric lines, with its own aggregation. A line may have a
+  # legend; a chart may stack its lines (plot) and draw a limit (thresholds).
   dashboard_tiles = [
     {
       title = "API requests per second, by answer"
@@ -248,6 +271,7 @@ locals {
     {
       title = "API latency, p50 and p95"
       lines = [for percentile in ["50", "95"] : {
+        legend = "p${percentile}"
         filter = "${local.api_filter} AND metric.type=\"run.googleapis.com/request_latencies\""
         aggregation = {
           alignmentPeriod    = "60s"
@@ -280,6 +304,80 @@ locals {
       }]
     },
     {
+      title = "Engine requests per second, by answer"
+      lines = [{
+        filter = "${local.engine_filter} AND metric.type=\"run.googleapis.com/request_count\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_RATE"
+          crossSeriesReducer = "REDUCE_SUM"
+          groupByFields      = ["metric.label.response_code_class"]
+        }
+      }]
+    },
+    {
+      title = "Engine latency, p50 and p95"
+      lines = [for percentile in ["50", "95"] : {
+        legend = "p${percentile}"
+        filter = "${local.engine_filter} AND metric.type=\"run.googleapis.com/request_latencies\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_DELTA"
+          crossSeriesReducer = "REDUCE_PERCENTILE_${percentile}"
+        }
+      }]
+    },
+    {
+      title = "Engine instances"
+      lines = [{
+        filter = "${local.engine_filter} AND metric.type=\"run.googleapis.com/container/instance_count\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_MAX"
+          crossSeriesReducer = "REDUCE_SUM"
+          groupByFields      = ["metric.label.state"]
+        }
+      }]
+    },
+    {
+      # An instance copies harnet10 and the model, and scores its self-test, before it listens
+      # (engine.tf): up to 4 minutes, while the patients it was asked to score wait.
+      title = "Engine start-up time, p99"
+      lines = [{
+        filter = "${local.engine_filter} AND metric.type=\"run.googleapis.com/container/startup_latencies\""
+        aggregation = {
+          alignmentPeriod    = "300s"
+          perSeriesAligner   = "ALIGN_DELTA"
+          crossSeriesReducer = "REDUCE_PERCENTILE_99"
+        }
+      }]
+    },
+    {
+      # An instance out of memory is stopped, mid-request.
+      title = "Memory use by service, p99"
+      lines = [{
+        filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/container/memory/utilizations\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_DELTA"
+          crossSeriesReducer = "REDUCE_PERCENTILE_99"
+          groupByFields      = ["resource.label.service_name"]
+        }
+      }]
+    },
+    {
+      title = "CPU use by service, p95"
+      lines = [{
+        filter = "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/container/cpu/utilizations\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_DELTA"
+          crossSeriesReducer = "REDUCE_PERCENTILE_95"
+          groupByFields      = ["resource.label.service_name"]
+        }
+      }]
+    },
+    {
       title = "Job runs per hour, by job and result"
       lines = [{
         filter = "resource.type=\"cloud_run_job\" AND metric.type=\"run.googleapis.com/job/completed_execution_count\""
@@ -291,35 +389,139 @@ locals {
         }
       }]
     },
+    {
+      title = "Job memory use, p99, by job"
+      lines = [{
+        filter = "resource.type=\"cloud_run_job\" AND metric.type=\"run.googleapis.com/container/memory/utilizations\""
+        aggregation = {
+          alignmentPeriod    = "300s"
+          perSeriesAligner   = "ALIGN_DELTA"
+          crossSeriesReducer = "REDUCE_PERCENTILE_99"
+          groupByFields      = ["resource.label.job_name"]
+        }
+      }]
+    },
+    {
+      # The tier takes about 25 in all (database.tf), shared by the API, the jobs and MLflow. Stacked,
+      # so the top is the total.
+      title      = "Database connections, by database"
+      plot       = "STACKED_AREA"
+      thresholds = [{ label = "About the limit", value = 25, targetAxis = "Y1" }]
+      lines = [{
+        filter = "${local.database_filter} AND metric.type=\"cloudsql.googleapis.com/database/postgresql/num_backends\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_MAX"
+          crossSeriesReducer = "REDUCE_SUM"
+          groupByFields      = ["metric.label.database"]
+        }
+      }]
+    },
+    {
+      title = "Database CPU, memory and disk use"
+      lines = [for use in ["cpu", "memory", "disk"] : {
+        legend = use
+        filter = "${local.database_filter} AND metric.type=\"cloudsql.googleapis.com/database/${use}/utilization\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_MEAN"
+          crossSeriesReducer = "REDUCE_MAX"
+        }
+      }]
+    },
+    {
+      # A task is one patient to score (scoring.tf). A count that keeps growing means the engine
+      # can't keep up.
+      title = "Scoring queue: patients waiting"
+      lines = [{
+        filter = "${local.queue_filter} AND metric.type=\"cloudtasks.googleapis.com/queue/depth\""
+        aggregation = {
+          alignmentPeriod    = "60s"
+          perSeriesAligner   = "ALIGN_MAX"
+          crossSeriesReducer = "REDUCE_SUM"
+        }
+      }]
+    },
+    {
+      title = "Scoring queue: tries per 5 minutes, by answer"
+      lines = [{
+        filter = "${local.queue_filter} AND metric.type=\"cloudtasks.googleapis.com/queue/task_attempt_count\""
+        aggregation = {
+          alignmentPeriod    = "300s"
+          perSeriesAligner   = "ALIGN_SUM"
+          crossSeriesReducer = "REDUCE_SUM"
+          groupByFields      = ["metric.label.response_code"]
+        }
+      }]
+    },
+    {
+      # Alerts on their way to the admin area (alerts_feed.tf). Any that stay mean the API isn't
+      # taking them, and the Careportal's Alerts tab is missing them.
+      title = "Alerts feed: messages the API hasn't taken"
+      lines = [{
+        filter = "${local.feed_filter} AND metric.type=\"pubsub.googleapis.com/subscription/num_undelivered_messages\""
+        aggregation = {
+          alignmentPeriod    = "300s"
+          perSeriesAligner   = "ALIGN_MAX"
+          crossSeriesReducer = "REDUCE_SUM"
+        }
+      }]
+    },
+    {
+      title = "Alerts feed: deliveries to the API, by result"
+      lines = [{
+        filter = "${local.feed_filter} AND metric.type=\"pubsub.googleapis.com/subscription/push_request_count\""
+        aggregation = {
+          alignmentPeriod    = "300s"
+          perSeriesAligner   = "ALIGN_SUM"
+          crossSeriesReducer = "REDUCE_SUM"
+          groupByFields      = ["metric.label.response_class"]
+        }
+      }]
+    },
   ]
 }
 
 resource "google_monitoring_dashboard" "backend" {
-  # Two tiles a row, each half of the 12 columns.
+  # The health tiles three a row, each a third of the 12 columns; under them the charts, two a row.
   dashboard_json = jsonencode({
     displayName = "MedNOVA Backend"
     mosaicLayout = {
       columns = 12
       # A position of 0 is left out: the API drops it, and Terraform would then see a change.
-      tiles = [for i, tile in local.dashboard_tiles : merge(
-        i % 2 == 0 ? {} : { xPos = 6 },
-        i < 2 ? {} : { yPos = floor(i / 2) * 4 },
-        {
-          width  = 6
-          height = 4
-          widget = {
-            title = tile.title
-            xyChart = {
-              dataSets = [for line in tile.lines : {
-                plotType   = "LINE"
-                targetAxis = "Y1"
-                timeSeriesQuery = {
-                  timeSeriesFilter = line
-                }
-              }]
+      tiles = concat(
+        [for i, widget in local.dashboard_health : merge(
+          i % 3 == 0 ? {} : { xPos = (i % 3) * 4 },
+          i < 3 ? {} : { yPos = floor(i / 3) * 3 },
+          { width = 4, height = 3, widget = widget },
+        )],
+        [for i, tile in local.dashboard_tiles : merge(
+          i % 2 == 0 ? {} : { xPos = 6 },
+          {
+            yPos   = ceil(length(local.dashboard_health) / 3) * 3 + floor(i / 2) * 4
+            width  = 6
+            height = 4
+            widget = {
+              title = tile.title
+              xyChart = merge(
+                {
+                  dataSets = [for line in tile.lines : merge(
+                    {
+                      plotType   = try(tile.plot, "LINE")
+                      targetAxis = "Y1"
+                      timeSeriesQuery = {
+                        timeSeriesFilter = { filter = line.filter, aggregation = line.aggregation }
+                      }
+                    },
+                    try({ legendTemplate = line.legend }, {}),
+                  )]
+                },
+                try({ thresholds = tile.thresholds }, {}),
+              )
             }
           }
-      })]
+        )],
+      )
     }
   })
 
