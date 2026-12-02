@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from typing import Optional, Tuple
 
 import numpy as np
+from fsspec.implementations.local import LocalFileSystem
 
 from model_pipeline.steps import register
 
@@ -126,7 +127,10 @@ class HourStore:
         buffer = io.BytesIO()
         np.savez(buffer, **arrays)
         fs, inner = register._fs(self._path(patient, record.hour))
-        fs.makedirs(inner.rsplit("/", 1)[0], exist_ok=True)
+        # Only a folder needs its parents made. GCS has no folders, and gcsfs's makedirs looks up the
+        # whole bucket, which the engine may not: it's granted engine-store/ only (infra/engine.tf).
+        if isinstance(fs, LocalFileSystem):
+            fs.makedirs(inner.rsplit("/", 1)[0], exist_ok=True)
         with fs.open(inner, "wb") as f:
             f.write(buffer.getvalue())
         self._remember(patient, record)
