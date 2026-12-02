@@ -181,9 +181,10 @@ resource "google_cloud_run_v2_service" "engine" {
   invoker_iam_disabled = false
 
   # CI rolls out each image (engine.yml); Terraform makes the service with a placeholder and then
-  # leaves the image alone.
+  # leaves the image alone. GCP fills in a service-wide scaling block, as on api and mlflow; the real
+  # limits are below.
   lifecycle {
-    ignore_changes = [client, client_version, template[0].containers[0].image]
+    ignore_changes = [scaling, client, client_version, template[0].containers[0].image]
   }
 
   template {
