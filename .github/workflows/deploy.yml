@@ -1,0 +1,141 @@
+name: Deploy
+
+# Puts a released model version live on the inference engine and checks it, or rolls back
+# (Model_Pipeline/model_pipeline/deploy.py; the deployment plan's F and G, owner P4):
+#
+#   verify     after a training run released a version (model.yml calls this when it ends): wait
+#              until the engine serves the active version, smoke-test it, and go back to the version
+#              before if it fails
+#   deploy     make a given version active, then the same checks, and back to the one that was
+#              active if it fails
+#   rollback   make the version before the active one (or a given one) active, then the same checks
+#
+# A new model needs no new image: the engine reads the registry's active.json every minute
+# (engine.yml rolls out a new image when the engine's code changes). So this workflow only moves
+# active.json, and checks what the engine then serves through the same API the Backend calls,
+# as the training account with run.invoker on the engine (infra/deploy_access.tf).
+#
+# Every run leaves a deploy record in gs://<project>-models/parkinsons-risk/deploys/ and a table
+# on the run's page. A failed deploy fails the run even when the rollback worked, so it shows red.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "verify the active version, deploy one, or roll back"
+        type: choice
+        options: [verify, deploy, rollback]
+        default: verify
+      version:
+        description: "deploy: the version to put live. rollback: the one to go back to (empty: the one before)"
+        type: string
+        default: ""
+      force:
+        description: "verify: check the active version again even if it already passed"
+        type: boolean
+        default: false
+  # model.yml's last job, after a run that released.
+  workflow_call:
+    inputs:
+      action:
+        type: string
+        default: verify
+      version:
+        type: string
+        default: ""
+      force:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write          # sign in to GCP through Workload Identity Federation
+
+env:
+  PROJECT: ${{ vars.GCP_PROJECT_ID }}
+  REGION: us-central1
+  MODEL_REGISTRY: gs://${{ vars.GCP_PROJECT_ID }}-models
+  ENGINE_CHUNKS: gs://${{ vars.GCP_PROJECT_ID }}-watch/chunks
+  ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+  SMTP_HOST: ${{ secrets.SMTP_HOST }}
+  SMTP_PORT: ${{ secrets.SMTP_PORT }}
+  SMTP_USER: ${{ secrets.SMTP_USER }}
+  SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+
+jobs:
+  deploy:
+    name: ${{ inputs.action }} ${{ inputs.version }}
+    # The training account signs in from main only (infra/ci_access.tf).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # One deploy at a time, never cut short: a run stopped between moving active.json and checking it
+    # would leave a version live that nobody checked. On the job, so it holds when model.yml calls this.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    # Two versions' checks at most (the one asked for, then the one put back), 10 minutes each.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # What deploy.py imports: the registry (gcsfs), the chunk codec (numpy), the alerts (requests),
+      # the config (PyYAML). Not the training stack. Pins as in requirements.txt.
+      - run: pip install -q numpy==2.3.5 PyYAML==6.0.2 requests==2.33.0 gcsfs==2026.8.2 google-auth==2.62.2
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: The engine's address
+        id: engine
+        run: |
+          url="$(gcloud run services describe engine --region "$REGION" --project "$PROJECT" --format='value(status.url)')"
+          if [ -z "$url" ]; then
+            echo "::error::No engine service (infra/engine.tf not applied?)"
+            exit 1
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      # An ID token for that address, as the training account: what Cloud Run checks against
+      # run.invoker. It lasts an hour, longer than this job.
+      - name: Sign in to the engine
+        id: token
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ steps.engine.outputs.url }}
+          id_token_include_email: true
+
+      # Inputs reach the command as environment variables, never pasted into the script.
+      - name: ${{ inputs.action }}
+        id: run
+        working-directory: Model_Pipeline
+        env:
+          ENGINE_URL: ${{ steps.engine.outputs.url }}
+          ENGINE_TOKEN: ${{ steps.token.outputs.id_token }}
+          ACTION: ${{ inputs.action }}
+          VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          args=("$ACTION")
+          if [ -n "$VERSION" ]; then args+=(--version "$VERSION"); fi
+          if [ "$FORCE" = "true" ]; then args+=(--force); fi
+          python -m model_pipeline.deploy "${args[@]}"
+
+      - name: The deploy records
+        if: always()
+        working-directory: Model_Pipeline
+        run: python -m model_pipeline.deploy history | tail -n 10
+
+      # deploy.py emails about its own failures; this covers the steps before it (a lost sign-in, no engine).
+      - name: Email the team about a failed step
+        if: failure() && steps.run.outcome != 'failure'
+        working-directory: Model_Pipeline
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python -c "import os; from model_pipeline.alerts import notify; notify('[MedNOVA model] Deploy job failed', 'The deploy workflow failed (see the run; if deploy.py ran, its own email says what it did).\n\nRun: ' + os.environ['RUN_URL'])"

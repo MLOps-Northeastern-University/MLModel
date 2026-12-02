@@ -12,7 +12,8 @@ work either way, and no result passes between steps in memory:
     explain    candidates.json, the data                  explain/
     select     candidates.json                            chosen.json
     compare    chosen.json, the active version's metrics  (nothing: it passes or stops the run)
-    export     chosen.json, the data, predictions/        bundle/ (its stats.json: the drift references)
+    export     chosen.json, the data, predictions/        bundle/ (stats.json: the drift references;
+                                                                   reference.json: the engine's check)
     register   bundle/                                    the registry's next version
 
 Every step takes (cfg, tracker, data, split). data and split are None in a real run, so each step
@@ -27,6 +28,8 @@ from model_pipeline.core.errors import SchemaError
 from model_pipeline.core.targets import STATE_GROUPS, get_target
 from model_pipeline.data.folds import read_split
 from model_pipeline.data.loaders import load_dataset
+from model_pipeline.models import registry as model_registry
+from model_pipeline.steps import reference
 from model_pipeline.steps.bias import CheckBias, read_predictions
 from model_pipeline.steps.compare_production import CompareProduction
 from model_pipeline.steps.evaluate import EvaluateModel
@@ -168,7 +171,13 @@ def export(cfg, tracker, data=None, split=None):
     stats = training_stats(cfg, split or read_split(cfg), data)
     # The Backend's drift check compares live P(OFF) with this (stats.json in the bundle).
     stats["prediction_reference"] = prediction_reference(cfg, chosen["name"])
-    ExportModel(cfg, tracker).run(chosen, stats)
+    # The engine checks it gives these same numbers before serving the release (steps/reference.py). The saved
+    # model is loaded as the engine will load it, not taken from train's memory, so the check covers save/load.
+    # A model the engine can't serve (it needs more than windows) gets none: the engine refuses it anyway.
+    cases = None
+    if (Path(chosen.get("model_dir") or "") / "manifest.json").is_file():
+        cases = reference.record(model_registry.load(chosen["model_dir"]))
+    ExportModel(cfg, tracker).run(chosen, stats, cases)
 
 
 def register(cfg, tracker, data=None, split=None):

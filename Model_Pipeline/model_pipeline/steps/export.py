@@ -12,6 +12,8 @@ so the bundle is what the server needs to score with it exactly as trained
     │                   version, the model folder's SHA-256 and harnet10's
     ├── metrics.json    its metrics, which the next run's release gate compares against
     ├── stats.json      the training data's statistics, for drift (when given)
+    ├── reference.json  a fixed input and the probabilities the model gave for it
+    │                   (steps/reference.py), which the engine checks it still gives
     ├── bias.json       P3's bias report (when bias ran)
     └── device/         only with export.device.enabled: the model for the phone
 
@@ -30,6 +32,7 @@ import shutil
 from pathlib import Path
 
 from model_pipeline.core.errors import ExportError
+from model_pipeline.steps import reference
 from model_pipeline.utils.file_io import read_json, write_json
 from model_pipeline.utils.logging_setup import get_logger
 
@@ -88,7 +91,8 @@ def build_manifest(export_cfg, candidate, model_dir):
     }
 
 
-def write_bundle(bundle_dir, model_dir, manifest, metrics, training_stats=None, bias_report=None):
+def write_bundle(bundle_dir, model_dir, manifest, metrics, training_stats=None, bias_report=None,
+                 reference_cases=None):
     """Write the bundle folder for register.py, replacing any old one."""
     if bundle_dir.exists():
         shutil.rmtree(bundle_dir)
@@ -100,6 +104,8 @@ def write_bundle(bundle_dir, model_dir, manifest, metrics, training_stats=None, 
         write_json(training_stats, bundle_dir / "stats.json")
     if bias_report is not None and Path(bias_report).is_file():
         shutil.copy2(bias_report, bundle_dir / "bias.json")
+    if reference_cases is not None:
+        write_json(reference_cases, bundle_dir / reference.FILE)
     return bundle_dir
 
 
@@ -114,12 +120,13 @@ class ExportModel:
         self.bias_report = artifacts / "bias" / "bias.json"
         self.tracker = tracker
 
-    def run(self, candidate, training_stats=None):
+    def run(self, candidate, training_stats=None, reference_cases=None):
         """Write the bundle for the candidate select.py chose, and return its folder.
 
         Args:
             candidate: The chosen candidate: its model_dir, metrics, run_id and split_hash.
             training_stats: The training data's statistics for drift, written as stats.json.
+            reference_cases: steps/reference.record of the chosen model, written as reference.json.
 
         Raises:
             ExportError: The saved model is missing, or the phone export is on and can't be made.
@@ -130,7 +137,7 @@ class ExportModel:
                 raise ExportError(f"no saved model at {model_dir}")
             manifest = build_manifest(self.export_cfg, candidate, model_dir)
             write_bundle(self.bundle_dir, model_dir, manifest, candidate["metrics"], training_stats,
-                         self.bias_report)
+                         self.bias_report, reference_cases)
             if self.device_cfg["enabled"]:
                 self._export_device(model_dir, manifest)
             self.tracker.set_tags({"exported_model": candidate["name"], "model_sha256": manifest["model_sha256"],

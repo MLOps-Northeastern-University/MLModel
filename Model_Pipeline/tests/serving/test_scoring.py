@@ -150,3 +150,21 @@ def test_the_store_keeps_records_whole_and_knows_when_their_sums_are_stale(tmp_p
     assert HourStore(str(tmp_path / "store"), "key-a").get("p1", DAY) is None
     store.delete_patient("p1")
     assert store.get("p1", DAY) is None and not (tmp_path / "store" / "key-a" / "p1").exists()
+
+
+def test_the_store_writes_to_a_bucket_without_asking_for_the_bucket(monkeypatch):
+    # memory:// stands in for gs://, where makedirs looks up the whole bucket: the engine's grants
+    # (engine-store/ only, infra/engine.tf) refuse that, so a record must be written without it.
+    import fsspec
+    fs = fsspec.filesystem("memory")
+
+    def refused(*args, **kwargs):
+        raise PermissionError("storage.buckets.get denied")
+
+    monkeypatch.setattr(fs, "makedirs", refused)
+    rec = HourRecord(DAY, np.array([0]), np.array([True]), np.zeros((1, 3)), ("c1",), final=True)
+    HourStore("memory://watch/engine-store", "key-a").put("p1", rec)
+    try:
+        assert HourStore("memory://watch/engine-store", "key-a").get("p1", DAY).chunks == ("c1",)
+    finally:
+        fs.rm("/watch", recursive=True)

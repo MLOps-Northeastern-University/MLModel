@@ -195,6 +195,27 @@ zone: ""                                    # optional: us-central1-b
 
 **Retraining on drift:** the Backend scores every patient's hours with the released model and checks prediction drift each night: the PSI of the live P(OFF) against the bundle's `stats.json` `prediction_reference` (how often the model said each P(OFF) band on its out-of-fold training hours). Over 0.25 for 3 nights in a row, with 5+ patients, it writes a report to `gs://team17-mlops-neu-training-data/drift/`. [`drift.yml`](../.github/workflows/drift.yml), hourly, opens a GitHub issue from it, "retrain in 24 h unless closed" ([`.github/scripts/drift_retrain.sh`](../.github/scripts/drift_retrain.sh)). Closing the issue rejects the retrain; one still open after 24 hours starts this workflow on `main` for the drifting model's candidate, releasing if it passes every gate. At most one drift retrain a week. Neither the Backend nor the VM holds a GitHub credential.
 
+### Deploying a release
+
+A release reaches patients when the inference engine ([`serving/`](serving/)) serves it: the engine reads the registry's `active.json` every minute, so no image or redeploy is needed. [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) ([`model_pipeline/deploy.py`](model_pipeline/deploy.py), P4) moves `active.json` and checks what the engine then does, through the same API the Backend calls:
+
+1. **Served:** `GET /v1/model` names the version on 3 checks in a row, within 10 minutes (a cold start, then a refresh). The engine refuses a version that fails its own checks (SHA-256, harnet10, self-test, `reference.json`), and its `last_error` fails the deploy at once.
+2. **Smoke test:** an hour of made-up watch chunks for the patient `deploy-smoke`, in the watch bucket where the Backend puts real ones, scored through `POST /v1/score`: the answer must come from the new version, with a worn hour and probabilities that are finite and add up to 1. The chunks are deleted afterwards.
+3. **Rollback:** if either fails, the version that was live before goes back in `active.json` and gets the same two checks. The run fails either way, and the team gets an email.
+4. **Record:** each attempt leaves `gs://team17-mlops-neu-models/parkinsons-risk/deploys/<time>-v<N>.json`: the version, `status` (`active` or `failed`), `rollout_percent` (100 or 0: the engine serves one version to everyone), the checks, who ran it and the run's link.
+
+Before anything changes it checks that it can call the engine and write the smoke chunks, so a missing grant stops the run without touching `active.json` rather than rolling back a good model. The grants are in [`infra/deploy_access.tf`](../infra/deploy_access.tf): `run.invoker` on the engine and the `chunks/deploy-smoke` folder only.
+
+| When | What runs |
+|---|---|
+| A training run that released (`model.yml`'s last job) | `verify`: the active version, falling back to the last one that passed. Skipped when that version already passed |
+| Actions → Deploy → `deploy`, version N | Make vN active, check it, back to the version before if it fails |
+| Actions → Deploy → `rollback` (version empty, or N) | The version before the active one (or vN), checked the same way |
+
+```bash
+python -m model_pipeline.deploy history      # the deploy records and the active version (needs MODEL_REGISTRY)
+```
+
 ### CI/CD (assignment section 7)
 
 What each requirement runs on, and where to see it:
@@ -206,7 +227,7 @@ What each requirement runs on, and where to see it:
 | **7.3** Bias detection, alert or block | `steps/bias.py`: groups of 5+ patients, AUC gap over 0.15 fails; a failure emails the team, and no passing candidate stops the release | The real run: failed for both, so select stopped the run |
 | **7.4** Registry push | `steps/register.py`: the bundle goes to `gs://team17-mlops-neu-models/parkinsons-risk/v<N>/`, with `active.json` naming the version in use | v1 is there, released by hand as an override after the gates failed (tagged `manual_release` in MLflow) |
 | **7.5** Alerts | `run_model_pipeline.py` emails on a failed gate, a crash and finished training; `model.yml` on any other failed step; the settings are GitHub secrets | [Alerts](#alerts) |
-| **7.6** Rollback | `steps/compare_production.py`: a model worse than the active one on any `release_gate.rules` metric is never exported or released; `python -m model_pipeline.steps.register rollback` makes the previous version active again | The release gate's tests, and `register status` |
+| **7.6** Rollback | `steps/compare_production.py`: a model worse than the active one on any `release_gate.rules` metric is never exported or released; after a release, `deploy.yml` rolls back on its own when the engine refuses the version or its smoke test fails; by hand, Actions → Deploy → `rollback`, or `python -m model_pipeline.steps.register rollback` | The release gate's tests, `tests/test_deploy.py`, and `python -m model_pipeline.deploy history` |
 
 ### Settings
 
@@ -296,7 +317,7 @@ Letters are the components in the team plan.
 | P1 | A Data loader, B Splits, F Validation + gate | `data/loaders.py`, `data/folds.py`, `steps/evaluate.py` |
 | P2 | C Models + training, D Tuning, E Experiment tracking, G Sensitivity (hyperparameters) | `core/`, `models/`, `tracking/`, `experiments.py`, `reporting/`, `steps/train.py`, `steps/tune.py`, `steps/sensitivity_hparams.py` |
 | P3 | H Bias detection + mitigation, G Sensitivity (SHAP, ablation) | `steps/bias.py`, `steps/explain.py` |
-| P4 | I Selection after bias, J Export + bundle, K Registry + rollback | `steps/select.py`, `steps/export.py`, `steps/compare_production.py`, `steps/register.py` |
+| P4 | I Selection after bias, J Export + bundle, K Registry + rollback; deployment F Deploy workflow, G Smoke test + rollback | `steps/select.py`, `steps/export.py`, `steps/reference.py`, `steps/compare_production.py`, `steps/register.py`, `deploy.py` (and `.github/workflows/deploy.yml`) |
 | P5 | L Docker + orchestration, M CI/CD, N Alerts, O Infrastructure | `run_model_pipeline.py`, `alerts.py`, Docker and CI files |
 
 All paths are under `model_pipeline/`. `data/folds.py` was written by P2 as the stand-in training needed. P1 takes it over.
@@ -417,6 +438,7 @@ There's no `to_keras()` or phone export: the model runs on the server.
 | `model/` | P4 | The folder `model.save()` wrote: `manifest.json` and `weights/` (for the transformer: `network.pt` and `training.json`, with the harnet10 fingerprint). This replaces a phone model file |
 | `manifest.json` | P4 | What the Backend needs to run and check the model: family, version and `model_id` (added by `register.py`), candidate, labels, window spec version, the training run, the model folder's sha256 and the harnet10 sha256 the server must load |
 | `stats.json` | P4 | The training data's statistics for drift: the 7 hourly features, and `prediction_reference`, how often the model said each 0.1-wide P(OFF) band on its out-of-fold development hours (counts only), which the Backend's nightly drift check compares the live hours with |
+| `reference.json` | P4 | A made-up hour of windows (fixed seed, nothing from a patient) and the probabilities the model gave for it at export ([`steps/reference.py`](model_pipeline/steps/reference.py)). The engine scores the same hour when it loads the version and refuses it if any probability is more than `atol` (1e-3) away, so a release is served only if the server gives training's numbers. None for a model needing more than windows, which the engine can't serve anyway |
 | `metrics.json` | P1 | The chosen candidate's `artifacts/evaluation/<name>/metrics.json`: train's `cv/` scores plus evaluate's 95% intervals (`_auc_lo`, `_auc_hi`), which the next run's release gate compares against |
 | `bias.json` | P3 | Metrics per slice and the mitigation result: `artifacts/bias/bias.json` |
 | `device/` | P4 | Only with `export.device.enabled` (off by default): the model in a phone format, for testing on-device scoring later. Its converter is a placeholder that fails the run |
