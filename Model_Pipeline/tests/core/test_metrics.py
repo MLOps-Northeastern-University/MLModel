@@ -59,19 +59,23 @@ def test_within_averages_each_patients_own_score_skipping_those_with_one_answer(
 
 
 def test_label_scores_for_the_state():
-    probs = np.eye(7)[[0, 3, 5, 1, 3, 2]]                            # one-hot predictions
-    y = np.array([0, 3, 5, np.nan, 3, 6])                            # the last hour: +3 predicted as -1
+    probs = np.eye(3)[[0, 1, 1, 0, 1, 0]]                            # one-hot predictions: off, on, dyskinetic
+    y = np.array([0, 1, 2, np.nan, 1, 2])                            # the last hour: dyskinetic predicted as OFF
     s = label_scores("state_now", y, probs, ["A", "A", "A", "B", "B", "B"], no_dbs=np.array([1, 1, 1, 0, 0, 0]))
     assert s["hours"] == 5                                            # the NaN hour is left out
-    # OFF: the one OFF hour scores 1, but so does the +3 hour predicted as -1: (3 + 0.5) / 4.
-    assert s["off_auc"] == pytest.approx(0.875) and s["on_auc"] == 1 and s["off_auc_no_dbs"] == 1
-    assert s["recall_severe_akinesia"] == 1 and s["recall_severe_dyskinesia"] == 0
-    assert s["precision_slight_akinesia"] == 0 and math.isnan(s["precision_severe_dyskinesia"])   # never predicted
-    assert math.isnan(s["recall_slight_dyskinesia"])                 # no hour has that answer
-    assert s["score_mae"] == pytest.approx(4 / 5)                    # off by 4 points in one hour of 5
-    assert s["balanced_accuracy"] == pytest.approx(3 / 4) and 0 < s["macro_f1"] < 1
-    assert s["score_spearman"] == pytest.approx(spearmanr([-3, 0, 2, 0, 3], [-3, 0, 2, 0, -1]).statistic)
+    # OFF: the one OFF hour scores 1, but so does the dyskinetic hour predicted as OFF: (3 + 0.5) / 4.
+    assert s["off_auc"] == pytest.approx(0.875) and s["off_auc_no_dbs"] == 1
+    # ON: both ON hours score 1, as does the dyskinetic hour predicted as ON: (2 + 2 + 0.5 + 0.5) / 6.
+    assert s["on_auc"] == pytest.approx(5 / 6)
+    assert s["recall_off"] == 1 and s["recall_on"] == 1 and s["recall_dyskinetic"] == 0
+    assert s["precision_off"] == pytest.approx(1 / 2) and math.isnan(s["precision_dyskinetic"])   # never predicted
+    assert s["score_mae"] == pytest.approx(3 / 5)                    # off by 1 point in one hour, 2 in another
+    assert s["balanced_accuracy"] == pytest.approx(2 / 3) and 0 < s["macro_f1"] < 1
+    assert s["score_spearman"] == pytest.approx(spearmanr([-1, 0, 1, 0, 1], [-1, 0, 0, 0, -1]).statistic)
     assert {"balanced_accuracy_within", "macro_f1_within", "score_spearman_within", "score_mae_within"} <= set(s)
+    # A class no hour has as its answer has no recall.
+    no_dyskinetic = label_scores("state_now", [0, 1], np.eye(3)[[0, 1]], ["A", "A"])
+    assert math.isnan(no_dyskinetic["recall_dyskinetic"]) and no_dyskinetic["recall_off"] == 1
 
 
 def test_label_scores_for_tremor_and_sleep():
@@ -104,4 +108,8 @@ def test_bad_inputs_are_refused_not_scored():
     with pytest.raises(ConfigError, match="class indices"):
         label_scores("tremor_now", [0, 1.5], np.eye(3)[[0, 1]], ["A", "A"])
     with pytest.raises(ConfigError, match="one value per hour"):
-        label_scores("state_now", [0, 3], np.eye(7)[[0, 3]], ["A", "A"], no_dbs=np.array([True]))
+        label_scores("state_now", [0, 1], np.eye(3)[[0, 1]], ["A", "A"], no_dbs=np.array([True]))
+    with pytest.raises(ConfigError, match="probabilities are"):
+        label_scores("state_now", [0, 1], np.eye(7)[[0, 3]], ["A", "A"])   # a 7-class state output
+    with pytest.raises(ConfigError, match="class indices"):
+        label_scores("state_now", [0, 3], np.eye(3)[[0, 1]], ["A", "A"])   # 3 was ON before, no class now

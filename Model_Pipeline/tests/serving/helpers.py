@@ -35,9 +35,9 @@ def trained(seed=0, baseline=None, targets=("state",)):
     windows, hours, labels = {}, [], []
     for pid in ("A", "B"):
         t = np.arange(0, 8 * H, 120.0)
-        states = np.tile([0.0, 3.0], 4)
+        states = np.tile([0.0, 1.0], 4)   # OFF and ON
         signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // H).astype(int)][:, None, None] * 0.2
+        signal += states[(t // H).astype(int)][:, None, None] * 0.6   # ON hours move 0.6 more than OFF
         windows[pid] = Windows(t, np.ones(len(t), bool), signal)
         for h in range(8):
             hours.append({"participant_id": pid, "hour_index": h})

@@ -31,7 +31,7 @@ def batch(b=2, t=40, hours=True, targets=True, seed=1):
         extra["hour_of_window"] = torch.arange(t).div(12, rounding_mode="floor").repeat(b, 1)
         extra["hours"] = torch.tensor([[0, 1, 2]] * b)
     if targets:
-        extra["targets"] = {"state_now": torch.tensor([[3.0, 1.0, math.nan]] * b),
+        extra["targets"] = {"state_now": torch.tensor([[1.0, 0.0, math.nan]] * b),   # ON, OFF, unanswered
                             "sleep_next_hour": torch.tensor([[0.0, 1.0, 0.0]] * b)}
     return Batch(movement=torch.randn(b, t, 1024, generator=g), time_s=time_s, valid=valid,
                  patient=torch.tensor([[[1.0, 0.0]], [[0.0, 1.0]]])[:b], events=events, **extra)
@@ -51,7 +51,7 @@ def test_forward_gives_what_the_batch_asks_for():
     net = network()
     only_windows = net(batch(hours=False, targets=False))
     assert only_windows.pooled is None and only_windows.loss is None
-    assert only_windows.logits["state_now"].shape == (2, 40, 7)
+    assert only_windows.logits["state_now"].shape == (2, 40, 3)
     pooled = net(batch(targets=False))
     assert pooled.loss is None and pooled.pooled["tremor_next_hour"].attention.shape == (2, 3, 3)
     assert pooled.has_windows.tolist() == [[True, True, True], [True, True, True]]
@@ -132,7 +132,7 @@ def test_a_check_in_changes_what_comes_after_it():
     net = network()
     a = batch(targets=False)
     events = a.events.clone()
-    events[0, 10, 5:7] = torch.tensor([1.0, -2 / 3])
+    events[0, 10, 5:7] = torch.tensor([1.0, -1.0])                    # a check-in answering OFF
     b = Batch(a.movement, a.time_s, a.valid, a.patient, events, a.hour_of_window, a.hours)
     before, after = net(a).logits["state_now"], net(b).logits["state_now"]
     torch.testing.assert_close(before[0, :10], after[0, :10])

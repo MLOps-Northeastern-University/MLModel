@@ -124,11 +124,16 @@ def confusion_counts(label: str, frame: pd.DataFrame):
     return confusion(y, predicted, len(classes)), class_names(label), max(seeds, 1)
 
 
+STATE_NAMES = {"off": "OFF", "on": "ON", "dyskinetic": "Dyskinetic"}
+
+
 def class_names(label: str) -> list:
-    """Short class names for a chart: the diary score where there is one (-3 .. +3), else the name."""
+    """Short class names for a chart: OFF, ON and Dyskinetic for the state, the diary score for
+    tremor (0 .. 2), else the class name."""
     target = get_target(parse_label(label)[0])
-    return [f"{s:+d}" if s and target.name == "state" else (str(s) if s is not None else c)
-            for c, s in zip(target.classes, target.scores)]
+    if target.name == "state":
+        return [STATE_NAMES.get(c, c) for c in target.classes]
+    return [str(s) if s is not None else c for c, s in zip(target.classes, target.scores)]
 
 
 def confusion_figure(label: str, frame: pd.DataFrame, title: str):

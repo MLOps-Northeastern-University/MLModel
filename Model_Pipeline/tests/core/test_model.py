@@ -64,14 +64,28 @@ def state_probs(*rows):
 # ---- predictions ------------------------------------------------------------------------------
 
 def test_p_off_p_asleep_and_expected_score_come_from_the_probabilities():
-    # Hour 0: all slight akinesia (-1). Hour 1: half good (0), half slight dyskinesia (+1).
-    p = state_probs([0, 0, 1, 0, 0, 0, 0], [0, 0, 0, 0.5, 0.5, 0, 0])
+    # Hour 0: all OFF (-1). Hour 1: 0.4 ON (0), 0.6 dyskinetic (+1).
+    p = state_probs([1, 0, 0], [0, 0.4, 0.6])
     preds = Predictions(hours(), {"state_now": p, "sleep_now": [[1, 0], [0.4, 0.6]]})
     np.testing.assert_allclose(preds.p_state("state_now", "off"), [1, 0])
-    np.testing.assert_allclose(preds.p_state("state_now", "dyskinetic"), [0, 0.5])
+    np.testing.assert_allclose(preds.p_state("state_now", "on"), [0, 0.4])
+    np.testing.assert_allclose(preds.p_state("state_now", "dyskinetic"), [0, 0.6])
     np.testing.assert_allclose(preds.p_asleep("sleep_now"), [0, 0.6])
-    np.testing.assert_allclose(preds.expected_score("state_now"), [-1, 0.5])
-    assert preds.predicted("state_now").tolist() == [2, 3]
+    np.testing.assert_allclose(preds.expected_score("state_now"), [-1, 0.6])
+    assert preds.predicted("state_now").tolist() == [0, 2]
+
+
+def test_a_seven_class_state_from_before_the_change_is_still_read_by_its_own_classes():
+    # v1 gives one probability per kinesia score (-3 .. +3): still served until a 3-class model replaces it.
+    p = [[0.1, 0.2, 0.3, 0.4, 0, 0, 0], [0, 0, 0, 0.5, 0.25, 0.25, 0]]
+    preds = Predictions(hours(), {"state_now": p})
+    np.testing.assert_allclose(preds.p_state("state_now", "off"), [0.6, 0])
+    np.testing.assert_allclose(preds.p_state("state_now", "on"), [0.4, 0.5])
+    np.testing.assert_allclose(preds.p_state("state_now", "dyskinetic"), [0, 0.5])
+    np.testing.assert_allclose(preds.expected_score("state_now"), [-1.0, 0.75])
+    assert list(preds.frame("state_now").columns[-7:])[0] == "severe_akinesia"
+    with pytest.raises(ModelError, match="probabilities are"):
+        Predictions(hours(), {"state_now": [[0.5, 0.5, 0, 0, 0], [1, 0, 0, 0, 0]]})   # neither 3 nor 7
 
 
 def test_expected_tremor_and_no_score_for_sleep():
@@ -81,7 +95,7 @@ def test_expected_tremor_and_no_score_for_sleep():
 
 
 def test_p_asleep_and_p_state_refuse_the_wrong_label():
-    preds = Predictions(hours(1), {"sleep_now": [[0.5, 0.5]], "state_now": [[1] + [0] * 6]})
+    preds = Predictions(hours(1), {"sleep_now": [[0.5, 0.5]], "state_now": [[1, 0, 0]]})
     with pytest.raises(ConfigError, match="sleep label"):
         preds.p_asleep("state_now")
     with pytest.raises(ConfigError):
@@ -119,7 +133,7 @@ def test_window_predictions_are_checked_too():
     with pytest.raises(ModelError, match=r"window tremor_now of P1"):
         Predictions(hours(1), hourly, windows={"P1": WindowPredictions(np.array([0]), good.probs)})
     with pytest.raises(ModelError, match="labels the hourly ones don't"):
-        Predictions(hours(1), hourly, windows={"P1": WindowPredictions(np.array([0]), {"state_now": [[1] + [0] * 7]})})
+        Predictions(hours(1), hourly, windows={"P1": WindowPredictions(np.array([0]), {"state_now": [[1, 0, 0]]})})
 
 
 # ---- building a model ---------------------------------------------------------------------------
@@ -219,7 +233,7 @@ def test_bad_sample_weights_are_refused(split, weights):
     (lambda self, data: Predictions(data.hours, {"tremor_now": np.full((len(data.hours), 3), 1 / 3)}),
      "but its labels are"),
     (lambda self, data: Predictions(data.hours.iloc[::-1],
-                                    {"state_now": np.full((len(data.hours), 7), 1 / 7)}), "same order"),
+                                    {"state_now": np.full((len(data.hours), 3), 1 / 3)}), "same order"),
 ])
 def test_a_family_that_breaks_the_contract_is_caught(split, bad_output, match):
     class Broken(Prior):
@@ -431,4 +445,4 @@ def test_hour_index_must_be_whole_numbers():
     for bad in ([0, np.nan], [0, 1.5]):
         with pytest.raises(SchemaError, match="whole number"):
             Dataset(SPEC, pd.DataFrame({"participant_id": ["A", "A"], "hour_index": bad}),
-                    pd.DataFrame({"state_now": [3.0, 3.0]}))
+                    pd.DataFrame({"state_now": [1.0, 1.0]}))

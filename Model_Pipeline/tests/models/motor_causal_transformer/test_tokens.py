@@ -73,13 +73,17 @@ def test_events_after_the_last_window_are_counted_not_placed():
     assert out.dropped == 2 and out.fields[59, F["dose"]] == 1
 
 
-def test_check_in_answers_are_scaled_and_a_zero_answer_still_shows():
+def test_check_in_answers_are_the_state_and_scaled_tremor_and_a_zero_answer_still_shows():
+    # The kinesia answer goes in as its sign, the waking state the model predicts: -1 OFF, 0 ON, +1 dyskinetic.
     out = event_fields(T, table(check_in(55.0, kinesia=-3, tremor=2), check_in(305.0, kinesia=0, tremor=0),
-                                check_in(405.0, kinesia=1)), window_s=10)
+                                check_in(405.0, kinesia=1), check_in(505.0, kinesia=-1, tremor=1),
+                                check_in(555.0, kinesia=3)), window_s=10)
     f = out.fields
     assert (f[5, F["kinesia"]], f[5, F["tremor"]]) == (-1.0, 1.0)
     assert f[30, F["check_in"]] == 1 and f[30, F["kinesia"]] == 0 and f[30, F["tremor"]] == 0
-    assert f[40, F["kinesia"]] == pytest.approx(1 / 3) and f[40, F["tremor"]] == 0     # tremor not answered
+    assert f[40, F["kinesia"]] == 1.0 and f[40, F["tremor"]] == 0     # tremor not answered
+    assert (f[50, F["kinesia"]], f[50, F["tremor"]]) == (-1.0, 0.5)   # slight akinesia is OFF, like severe
+    assert f[55, F["kinesia"]] == 1.0                                 # severe dyskinesia: dyskinetic, like slight
     assert not f[:, F["dose"]].any()
 
 
@@ -133,8 +137,8 @@ def test_mark_check_ins_adds_to_a_copy():
     chunk = recording[5:25]                                          # a view, as a sliced chunk is
     out = mark_check_ins(chunk, [0, 7, 7], [-2, 1, np.nan], [np.nan, 0, 2])
     assert not recording[:, F["check_in"]].any()                    # the recording is untouched
-    assert out[0, F["check_in"]] == 1 and out[0, F["kinesia"]] == pytest.approx(-2 / 3)
-    assert out[7, F["kinesia"]] == pytest.approx(1 / 3) and out[7, F["tremor"]] == 1.0   # later answer wins
+    assert out[0, F["check_in"]] == 1 and out[0, F["kinesia"]] == -1.0                  # -2: OFF
+    assert out[7, F["kinesia"]] == 1.0 and out[7, F["tremor"]] == 1.0   # later answer wins: +1 dyskinetic
     assert out[5, F["dose"]] == 1                                    # the dose is kept
     assert np.array_equal(mark_check_ins(chunk, [], [], []), chunk)
 

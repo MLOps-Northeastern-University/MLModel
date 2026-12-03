@@ -111,7 +111,7 @@ def prediction_reference(cfg, name):
     rows = table[(table["model"] == name) & (table["fold"] != "test") & table["worn"]]
     if rows.empty:
         return None
-    # P(OFF) is the sum of the three akinesia classes, kinesia scores -3 to -1 (core/targets.STATE_GROUPS).
+    # P(OFF) is the state output's OFF class (core/targets.STATE_GROUPS).
     classes = list(get_target("state").classes)
     p_off = rows[[classes[i] for i in STATE_GROUPS["off"]]].sum(axis=1).to_numpy()
     # np.histogram's last band is closed, so a P(OFF) of exactly 1.0 is counted in 0.9-1 rather than lost.

@@ -32,7 +32,7 @@ import torch
 
 from model_pipeline.core.data import SECONDS_PER_HOUR, Dataset
 from model_pipeline.core.errors import ConfigError, ModelError
-from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT
+from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT, STATE_SCORES
 from model_pipeline.models.motor_causal_transformer.network import Batch
 from model_pipeline.models.motor_causal_transformer.tokens import event_fields, mark_check_ins, patient_fields
 from model_pipeline.utils.logging_setup import get_logger
@@ -259,7 +259,7 @@ def _simulate_check_ins(rec, time_s, per_day, rng):
         if rng.random() < per_day / WAKING_HOURS_PER_DAY:
             in_hour = np.flatnonzero(hour_of == h)
             at.append(int(rng.choice(in_hour)))
-            kinesia.append(float(row[state]) - 3)
+            kinesia.append(float(STATE_SCORES[int(row[state])]))   # the state's sign: -1, 0 or +1
             tremors.append(float(row[tremor]) if tremor is not None else float("nan"))
     return at, kinesia, tremors
 

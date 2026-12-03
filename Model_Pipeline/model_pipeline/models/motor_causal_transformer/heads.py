@@ -4,9 +4,9 @@ Each horizon (now, next_hour) has its own head, and each head reads the decoder'
 window:
 
     Linear d_model -> hidden, GELU, Dropout      the head's trunk
-    Linear hidden -> 12, split into              one output layer for all three targets
+    Linear hidden -> 8, split into               one output layer for all three targets
         sleep    2 classes   awake, asleep
-        state    7 classes   kinesia -3 .. +3 of an awake window (P(state | awake))
+        state    3 classes   OFF, ON, dyskinetic of an awake window (P(state | awake))
         tremor   3 classes   tremor score 0, 1, 2
 
 The targets, their classes and the horizons come from core/targets.py, so the labels are named

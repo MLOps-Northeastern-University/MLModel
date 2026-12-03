@@ -14,7 +14,7 @@ def heads(**kw):
 
 
 def test_labels_and_classes_come_from_the_targets():
-    assert TARGET_CLASSES == {"sleep": 2, "state": 7, "tremor": 3}
+    assert TARGET_CLASSES == {"sleep": 2, "state": 3, "tremor": 3}
     assert all(TARGET_CLASSES[t] == len(TARGETS[t].classes) for t in TARGETS)
     h = heads()
     assert h.labels == LABELS and set(h.labels) == LABEL_NAMES
@@ -24,13 +24,13 @@ def test_labels_and_classes_come_from_the_targets():
 
 
 def test_one_output_layer_split_equals_a_layer_per_target():
-    """The fused layer is the prototype's three layers, rows stacked: sleep 0-1, state 2-8, tremor 9-11."""
+    """The fused layer is the prototype's three layers, rows stacked: sleep 0-1, state 2-4, tremor 5-7."""
     h = heads()
     x = torch.randn(3, 16)
     out = h(x)
     for horizon, head in h.heads.items():
         z = head.trunk(x)
-        for target, rows in (("sleep", slice(0, 2)), ("state", slice(2, 9)), ("tremor", slice(9, 12))):
+        for target, rows in (("sleep", slice(0, 2)), ("state", slice(2, 5)), ("tremor", slice(5, 8))):
             assert head.rows(target) == rows
             want = z @ head.out.weight[rows].T + head.out.bias[rows]
             torch.testing.assert_close(out[f"{target}_{horizon}"], want)
@@ -52,7 +52,7 @@ def test_the_horizons_are_separate_heads():
 
 def test_priors_start_every_output_at_the_class_mix():
     h = heads(hidden=64, d_model=64)
-    mix = {"sleep": [3, 1], "state": [1, 2, 3, 4, 3, 2, 1], "tremor": [0.7, 0.2, 0.1]}
+    mix = {"sleep": [3, 1], "state": [2, 3, 1], "tremor": [0.7, 0.2, 0.1]}
     h.set_priors(mix)
     p = probabilities(h(torch.randn(500, 64)))
     for label, probs in p.items():
@@ -63,9 +63,9 @@ def test_priors_start_every_output_at_the_class_mix():
 
 def test_priors_leave_other_targets_alone_and_refuse_bad_ones():
     h = heads()
-    state_rows = h.heads["now"].out.weight[2:9].clone()
+    state_rows = h.heads["now"].out.weight[2:5].clone()
     h.set_priors({"sleep": [1, 1]})
-    assert torch.equal(h.heads["now"].out.weight[2:9], state_rows)
+    assert torch.equal(h.heads["now"].out.weight[2:5], state_rows)
     for bad, match in (({"mood": [1, 1]}, "unknown target"), ({"sleep": [1, 1, 1]}, "2 positive"),
                        ({"sleep": [1, 0]}, "2 positive"), ({"tremor": [1, float("nan"), 1]}, "3 positive")):
         with pytest.raises(ConfigError, match=match):
@@ -108,7 +108,8 @@ def test_probabilities_are_float32_under_mixed_precision_and_add_up_to_one():
 
 def test_size_at_the_model_settings():
     h = Heads()
-    assert sum(p.numel() for p in h.parameters()) == 2 * ((64 * 64 + 64) + (64 * 12 + 12))
+    # 2 + 3 + 3 outputs per horizon
+    assert sum(p.numel() for p in h.parameters()) == 2 * ((64 * 64 + 64) + (64 * 8 + 8))
 
 
 def test_refuses_bad_inputs_and_settings():

@@ -177,7 +177,9 @@ class WindowClassifier(Model):
     def _predict(self, data):
         cache = feature_cache(default_device(), self._fingerprint)
         hours = data.hours.reset_index(drop=True)
-        k = {label: len(get_target(parse_label(label)[0]).classes) for label in self.labels}
+        # As many classes as the model was trained with (its saved class mix): a state model from before
+        # the 3-class change (v1) has 7, and is still served until replaced.
+        k = {label: len(self._prior[label]) for label in self.labels}
         sums = {label: np.zeros((len(hours), k[label])) for label in self.labels}
         counts = np.zeros(len(hours))
         windows_out = {}

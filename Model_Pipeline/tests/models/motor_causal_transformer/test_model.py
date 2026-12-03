@@ -48,9 +48,9 @@ def dataset(pids=("A", "B", "C"), n_hours=10, seed=0):
     windows, hours, labels = {}, [], []
     for pid in pids:
         t = np.arange(0, n_hours * H, 120.0)
-        states = rng.choice([0.0, 3.0], n_hours)
+        states = rng.choice([0.0, 1.0], n_hours)   # OFF and ON
         signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // H).astype(int)][:, None, None] * 0.2
+        signal += states[(t // H).astype(int)][:, None, None] * 0.6   # ON hours move 0.6 more than OFF
         windows[pid] = Windows(t, (t // H) != 4, signal)
         for h in range(n_hours):
             hours.append({"participant_id": pid, "hour_index": h})

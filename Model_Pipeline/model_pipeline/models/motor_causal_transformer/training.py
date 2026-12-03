@@ -50,7 +50,7 @@ import torch
 from sklearn.metrics import roc_auc_score
 
 from model_pipeline.core.errors import ConfigError, ModelError
-from model_pipeline.core.targets import STATE_GROUPS
+from model_pipeline.core.targets import STATE_CLASSES, STATE_GROUPS
 from model_pipeline.models.motor_causal_transformer.data import (
     HOUR, Recording, answered_hours, batches, collate, make_example, tile_chunks)
 from model_pipeline.models.motor_causal_transformer.heads import TARGET_CLASSES
@@ -415,7 +415,7 @@ def within_scores(rows: pd.DataFrame, horizon: str = "now") -> Dict[str, float]:
     for _, r in rows.groupby("past_h"):
         state = r[r[f"state_{horizon}_y"].notna()]
         tremor = r[r[f"tremor_{horizon}_y"].notna()]
-        p_state = np.stack(state[f"state_{horizon}_p"]) if len(state) else np.zeros((0, 7))
+        p_state = np.stack(state[f"state_{horizon}_p"]) if len(state) else np.zeros((0, len(STATE_CLASSES)))
         p_tremor = np.stack(tremor[f"tremor_{horizon}_p"]) if len(tremor) else np.zeros((0, 3))
         y_state, y_tremor = state[f"state_{horizon}_y"].to_numpy(int), tremor[f"tremor_{horizon}_y"].to_numpy(int)
         off, dys = list(STATE_GROUPS["off"]), list(STATE_GROUPS["dyskinetic"])

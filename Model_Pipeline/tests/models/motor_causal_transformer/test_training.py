@@ -33,12 +33,12 @@ class Cache:
         t = windows.time_s[windows.worn]
         rng = np.random.default_rng(abs(hash(pid)) % 2**32)
         x = rng.normal(size=(len(t), 1024)).astype(np.float32)
-        x[:, :256] += 0.5 * np.array([self.states[pid].get(int(h), 3) for h in t // H], dtype=np.float32)[:, None]
+        x[:, :256] += 1.5 * np.array([self.states[pid].get(int(h), 1) for h in t // H], dtype=np.float32)[:, None]
         return x
 
 
 def make(pids=("A", "B", "C", "D"), n_hours=20, seed=0):
-    """Windows every 2 min for n_hours; every hour answered: OFF (0) or good (3) at random, awake."""
+    """Windows every 2 min for n_hours; every hour answered: OFF (0) or ON (1) at random, awake."""
     rng = np.random.default_rng(seed)
     windows, hours, labels, states = {}, [], [], {}
     for pid in pids:
@@ -46,7 +46,7 @@ def make(pids=("A", "B", "C", "D"), n_hours=20, seed=0):
         windows[pid] = Windows(t, np.ones(len(t), bool), np.zeros((len(t), 3, 300), np.float32))
         states[pid] = {}
         for h in range(n_hours):
-            s = float(rng.choice([0, 3]))
+            s = float(rng.choice([0, 1]))
             states[pid][h] = s
             hours.append({"participant_id": pid, "hour_index": h})
             labels.append({"sleep_now": 0.0, "state_now": s, "tremor_now": float(s == 0), "sleep_next_hour": np.nan,
@@ -97,11 +97,11 @@ def test_within_scores_are_per_patient_and_averaged_over_past_lengths():
     rows = []
     for past in (1, 2):
         for pid in ("A", "B"):
-            for h, y in enumerate([0, 0, 3, 3, 1, 4]):
+            for h, y in enumerate([0, 0, 1, 1, 0, 2]):            # OFF, ON and dyskinetic hours
                 good = past == 1                                     # perfect with 1 h, backwards with 2 h
-                p_off = (y <= 2) if good else (y > 2)
-                state_p = np.full(7, 0.01)
-                state_p[0 if p_off else 3] = 1 - 0.06
+                p_off = (y == 0) if good else (y > 0)
+                state_p = np.full(3, 0.01)
+                state_p[0 if p_off else 1] = 1 - 0.02
                 rows.append({"participant_id": pid, "hour_index": h, "past_h": past, "state_now_y": float(y),
                              "state_now_p": state_p, "tremor_now_y": float(h % 2),
                              "tremor_now_p": np.array([0.2, 0.4, 0.4]) if h % 2 else np.array([0.8, 0.1, 0.1])})
@@ -114,8 +114,8 @@ def test_within_scores_are_per_patient_and_averaged_over_past_lengths():
 
 def test_class_counts_count_now_answers_plus_one():
     counts = class_counts(make(pids=("A",), n_hours=10))
-    assert counts["sleep"].tolist() == [11, 1] and counts["state"].sum() == 10 + 7
-    assert counts["state"][[1, 2, 4, 5, 6]].tolist() == [1] * 5
+    assert counts["sleep"].tolist() == [11, 1] and counts["state"].sum() == 10 + 3
+    assert len(counts["state"]) == 3 and counts["state"][2] == 1        # no dyskinetic hour: just the 1 added
 
 
 def test_pretraining_trains_the_body_only_and_logs_every_target():
@@ -197,7 +197,7 @@ def test_score_hours_gives_each_answered_hour_at_each_past_length():
     net.movement.fit(r.features for r in recs.values())
     rows = score_hours(net, recs, (0, 2), "cpu", batch_size=4)
     assert len(rows) == 12 and sorted(rows.past_h.unique()) == [0, 2]
-    assert rows.state_now_p.iloc[0].shape == (7,) and np.isclose(rows.state_now_p.iloc[0].sum(), 1)
+    assert rows.state_now_p.iloc[0].shape == (3,) and np.isclose(rows.state_now_p.iloc[0].sum(), 1)
     assert (rows.state_now_y.to_numpy() == [recs["A"].answer("state_now", h) for h in rows.hour_index]).all()
 
 

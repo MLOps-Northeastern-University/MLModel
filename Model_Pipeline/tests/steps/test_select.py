@@ -84,3 +84,25 @@ def test_best_takes_the_lowest_score_for_an_error():
     candidates = [{"name": n, "metrics": {error: v}, "gates_passed": True, "exportable": True}
                   for n, v in (("a", 0.9), ("b", 0.6), ("c", 0.7))]
     assert best(candidates, error)["name"] == "b"
+
+
+def test_a_family_the_engine_cant_serve_is_left_out_even_when_it_passes():
+    # The transformer needs events and patients, which the engine can't give it (registry.ENGINE_NEEDS).
+    transformer = {**candidate("transformer", 0.95), "family": "motor_causal_transformer"}
+    logistic = {**candidate("logistic", 0.70), "family": "window_logistic"}
+    no_family = candidate("no_family", 0.60)                      # kept: nothing says what it needs
+    assert [c["name"] for c in eligible([transformer, logistic, no_family])] == ["logistic", "no_family"]
+    step, tracker = make_step()
+    assert step.run([transformer, logistic])["name"] == "logistic"
+    with pytest.raises(GateError, match="no eligible candidates"):
+        make_step()[0].run([transformer])
+
+
+def test_servable_is_what_the_engine_can_build():
+    from model_pipeline.models import registry
+    from serving.loader import SUPPORTED_NEEDS
+    assert registry.ENGINE_NEEDS == ("windows",) and SUPPORTED_NEEDS == registry.ENGINE_NEEDS
+    assert registry.servable("window_logistic") and registry.servable("window_boosting")
+    assert not registry.servable("motor_causal_transformer")
+    assert all(registry.servable(f) == set(registry.family_class(f).needs).issubset({"windows"})
+               for f in registry.FAMILIES)

@@ -29,7 +29,8 @@ logger = get_logger(__name__)
 FOLDER = "charts"
 # The comparison chart's metrics when train.charts.compare isn't set: the selection metric's label,
 # pooled and within, plus the other targets' headline scores.
-DEFAULT_COMPARE = ("cv/state_now/off_auc", "cv/state_now/off_auc_within", "cv/state_now/score_spearman_within",
+DEFAULT_COMPARE = ("cv/state_now/recall_off", "cv/state_now/recall_on", "cv/state_now/recall_dyskinetic",
+                   "cv/state_now/off_auc", "cv/state_now/off_auc_within",
                    "cv/state_next_hour/off_auc_within", "cv/tremor_now/any_tremor_auc_within",
                    "cv/sleep_now/asleep_auc_within")
 

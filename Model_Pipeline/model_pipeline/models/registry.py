@@ -47,6 +47,17 @@ FAMILIES: Dict[str, str] = {
 }
 
 CANDIDATE_KEYS = {"name", "family", "params", "targets", "horizons"}
+
+# What the inference engine (serving/) can give a model: a family that needs more (events, patients)
+# can be trained and compared, but not released, so selection leaves it out (steps/select.py).
+ENGINE_NEEDS = ("windows",)
+
+
+def servable(family: str) -> bool:
+    """Whether the engine can run a family's models: everything it needs is in ENGINE_NEEDS."""
+    return set(family_class(family).needs) <= set(ENGINE_NEEDS)
+
+
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 

@@ -112,7 +112,11 @@ train:
     # train run. Attached to the MLflow runs and kept in artifacts/charts/.
     enabled: true
     folds: true
-    compare: [cv/state_now/off_auc, cv/state_now/off_auc_within, cv/state_now/score_spearman_within,
+    # Per-class accuracy (recall) first: how often each answer the patient gives is the one the model
+    # picks. Then the AUCs.
+    compare: [cv/state_now/recall_off, cv/state_now/recall_on, cv/state_now/recall_dyskinetic,
+              cv/tremor_now/recall_none, cv/tremor_now/recall_weak_or_slight,
+              cv/tremor_now/recall_strong_or_severe, cv/state_now/off_auc_within,
               cv/state_next_hour/off_auc_within, cv/tremor_now/any_tremor_auc_within,
               cv/sleep_now/asleep_auc_within]
   leakage_check:
@@ -174,24 +178,20 @@ evaluation:
 validation_gate:
   # A candidate fails when one of these is missing or below its value. 0.5 is chance:
   # PLACEHOLDER until the baselines set a real floor.
-  # TEMPORARY (E2E test 4, 2026-12-02): floors of 0, so a release can go through to test the
-  # deployment (engine, scoring, rollback). Put back 0.5 for both after the test.
   min:
-    cv/state_now/off_auc: 0.0
-    cv/tremor_now/any_tremor_auc: 0.0
+    cv/state_now/off_auc: 0.5
+    cv/tremor_now/any_tremor_auc: 0.5
 
 release_gate:
   # MODEL.md, "Release gate and retraining". Each metric is a cross-validation
   # summary; must_improve true means strictly better, false means not worse.
-  # TEMPORARY (E2E test 4, 2026-12-02): no rules, so the new model needn't beat the active one.
-  # Put these back after the test:
-  #   - {metric: cv/state_now/off_auc, must_improve: true}
-  #   - {metric: cv/state_now/off_auc_no_dbs, must_improve: false}
-  #   - {metric: cv/tremor_now/any_tremor_auc, must_improve: false}
-  #   - {metric: cv/state_now/dyskinetic_auc, must_improve: false}
-  #   - {metric: cv/sleep_now/asleep_auc, must_improve: false}
-  #   - {metric: cv/state_next_hour/off_auc, must_improve: false}
-  rules: []
+  rules:
+    - {metric: cv/state_now/off_auc, must_improve: true}
+    - {metric: cv/state_now/off_auc_no_dbs, must_improve: false}
+    - {metric: cv/tremor_now/any_tremor_auc, must_improve: false}
+    - {metric: cv/state_now/dyskinetic_auc, must_improve: false}
+    - {metric: cv/sleep_now/asleep_auc, must_improve: false}
+    - {metric: cv/state_next_hour/off_auc, must_improve: false}
 
 bias:
   # model_pipeline/steps/bias.py (P3). The columns patients are sliced by: read from the hours table,
@@ -216,12 +216,10 @@ bias:
   # a 0.5 cutoff, it doesn't move with a group's OFF rate or the cutoff. With 2-10 patients per group
   # a group's AUC is noisy, so the gap allowed is 0.15. Recall, precision and FPR per group are still
   # in the bias report.
-  # TEMPORARY (E2E test 4, 2026-12-02): max_gap 1.0, the largest an AUC gap can be, so every check
-  # passes and the gaps are still reported. Put back 0.15 for all three after the test.
   checks:
-    - {label: state_now, metric: off_auc, max_gap: 1.0}
-    - {label: tremor_now, metric: any_tremor_auc, max_gap: 1.0}
-    - {label: sleep_now, metric: asleep_auc, max_gap: 1.0}
+    - {label: state_now, metric: off_auc, max_gap: 0.15}
+    - {label: tremor_now, metric: any_tremor_auc, max_gap: 0.15}
+    - {label: sleep_now, metric: asleep_auc, max_gap: 0.15}
   mitigation:
     # Retrain a candidate that fails with reweighted training hours (Kamiran and Calders'
     # reweighing: each group and answer weighted as if they were independent).

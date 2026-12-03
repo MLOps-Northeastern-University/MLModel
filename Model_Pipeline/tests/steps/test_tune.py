@@ -152,3 +152,57 @@ def test_an_error_metric_is_minimised(tmp_path):
     assert out["window_logistic"]["value"] == min(values)
     with pytest.raises(ConfigError, match="not a count or a spread"):
         TuneModels(config(tmp_path, logistic(2), metric="cv/state_now/off_auc_fold_sd"), MemoryTracker())
+
+
+# ---- the tuned-settings file, on its own ---------------------------------------------------------
+
+def _template(targets=("sleep", "state", "tremor")):
+    from types import SimpleNamespace
+    return SimpleNamespace(family="window_logistic", targets=targets, horizons=("now",), params={"c": 1.0})
+
+
+def test_the_candidate_fingerprint_changes_when_a_targets_classes_do(monkeypatch):
+    from dataclasses import replace
+
+    from model_pipeline.core import targets
+    from model_pipeline.experiments import candidate_fingerprint
+    now = candidate_fingerprint(_template())
+    no_state = candidate_fingerprint(_template(("sleep", "tremor")))
+    assert candidate_fingerprint(_template()) == now                       # the same config, the same name
+    # The state as it was before it became 3 classes: one class per kinesia score.
+    seven = replace(targets.TARGETS["state"], classes=tuple(f"score_{s}" for s in targets.KINESIA_SCORES),
+                    scores=targets.KINESIA_SCORES)
+    monkeypatch.setitem(targets.TARGETS, "state", seven)
+    assert candidate_fingerprint(_template()) != now
+    assert candidate_fingerprint(_template(("sleep", "tremor"))) == no_state   # a candidate without the state: same
+    monkeypatch.undo()
+    assert candidate_fingerprint(_template()) == now
+
+
+def test_settings_tuned_for_other_classes_are_skipped(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from model_pipeline.core import targets
+    from model_pipeline.experiments import candidate_fingerprint, read_tuned, write_tuned
+    seven = replace(targets.TARGETS["state"], classes=tuple(f"score_{s}" for s in targets.KINESIA_SCORES),
+                    scores=targets.KINESIA_SCORES)
+    with monkeypatch.context() as m:
+        m.setitem(targets.TARGETS, "state", seven)
+        old_hash = candidate_fingerprint(_template())                       # tuned before the change
+    write_tuned(tmp_path, {"window_logistic": {"params": {"c": 0.1}, "candidate_hash": old_hash,
+                                               "split_hash": SPLIT.hash, "data_hash": "d"}})
+    assert read_tuned(tmp_path, [("window_logistic", _template())], SPLIT, "d") == {}
+
+
+def test_read_tuned_without_a_data_fingerprint_judges_only_the_split(tmp_path):
+    from model_pipeline.experiments import candidate_fingerprint, read_tuned, write_tuned
+    template = _template()
+    write_tuned(tmp_path, {"window_logistic": {"params": {"c": 0.1}, "candidate_hash": candidate_fingerprint(template),
+                                               "split_hash": SPLIT.hash, "data_hash": "tuned-on"}})
+    models = [("window_logistic", template)]
+    assert read_tuned(tmp_path, models, SPLIT)["window_logistic"]["stale"] == []            # data not compared
+    assert read_tuned(tmp_path, models, SPLIT, None)["window_logistic"]["params"] == {"c": 0.1}
+    assert read_tuned(tmp_path, models, SPLIT, "other-data")["window_logistic"]["stale"] == ["data"]
+    other = Split(["G"], [["A", "C"], ["B", "D"], ["E", "F"]], seed=0)
+    assert read_tuned(tmp_path, models, other)["window_logistic"]["stale"] == ["split"]
+    assert read_tuned(tmp_path, models, other, "other-data")["window_logistic"]["stale"] == ["split", "data"]

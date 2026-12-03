@@ -27,8 +27,13 @@ RULES = [{"metric": "cv/state_now/off_auc", "must_improve": True},
 
 @pytest.fixture(autouse=True)
 def fake_family(monkeypatch):
-    """Register the fake family under the name its candidates use, so the steps build it like a real one."""
+    """Register the fake family under the name its candidates use, so the steps build it like a real one.
+
+    It reads features, events and patients, which the engine can't give a model yet, so selection would
+    leave it out (registry.servable). These tests are about the run, not the engine: here it can."""
     monkeypatch.setitem(registry.FAMILIES, "fake_hourly", "tests.steps.fake_models:HourlyLogistic")
+    from tests.steps.fake_models import HourlyLogistic
+    monkeypatch.setattr(registry, "ENGINE_NEEDS", tuple(registry.ENGINE_NEEDS) + HourlyLogistic.needs)
 
 
 @pytest.fixture(autouse=True)

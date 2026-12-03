@@ -98,8 +98,6 @@ def test_a_missing_metric_stops_the_run():
         gate.run({"cv/state_now/off_auc": 0.74}, PRODUCTION)
 
 
-@pytest.mark.skip(reason="TEMPORARY (E2E test 4, 2026-12-02): model.yaml's release_gate rules are emptied; "
-                         "remove this skip when they're put back")
 def test_reads_the_rules_from_the_real_config():
     gate = CompareProduction(load_config(), MemoryTracker())
     assert len(gate.rules) == 6

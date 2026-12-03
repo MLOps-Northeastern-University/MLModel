@@ -19,7 +19,7 @@ def test_each_run_gets_its_own_scorecard_and_confusion_matrices(tmp_path):
     tracker = MemoryTracker()
     w = writer(tmp_path, tracker)
     with tracker.run("fold"):
-        folder = w.predictions({"state_now": state_frame([0, 3, 3, 6], [0, 3, 3, 3])}, scores(), "m/seed-0-fold-1", "t")
+        folder = w.predictions({"state_now": state_frame([0, 1, 1, 2], [0, 1, 1, 1])}, scores(), "m/seed-0-fold-1", "t")
     assert folder == tmp_path / "charts" / "m" / "seed-0-fold-1"
     assert sorted(p.name for p in folder.iterdir()) == ["confusion_state_now.png", "scorecard.png"]
     assert tracker.find("fold").artifacts == [(folder, "charts")]
@@ -61,3 +61,22 @@ def test_config_turns_charts_off_or_on_and_refuses_bad_settings(tmp_path):
     for bad in ({"enabled": "yes"}, {"compare": []}, {"compare": "cv/a/b"}, {"colour": 1}):
         with pytest.raises(ConfigError, match="train.charts"):
             ChartWriter.from_config({**base, "train": {"charts": bad}}, MemoryTracker())
+
+
+def test_the_comparison_starts_with_each_states_recall_and_names_only_real_metrics():
+    import numpy as np
+
+    from model_pipeline.core.metrics import label_scores
+    from model_pipeline.core.targets import STATE_CLASSES, get_target, parse_label
+    from model_pipeline.utils.config import load_config
+
+    recalls = tuple(f"cv/state_now/recall_{c}" for c in STATE_CLASSES)
+    assert DEFAULT_COMPARE[:3] == recalls == ("cv/state_now/recall_off", "cv/state_now/recall_on",
+                                              "cv/state_now/recall_dyskinetic")
+    configured = load_config()["train"]["charts"]["compare"]
+    assert tuple(configured[:3]) == recalls
+    # Every metric named is one the scores give, so no bar of the chart is always missing.
+    for name in set(DEFAULT_COMPARE) | set(configured):
+        _, label, metric = name.split("/")
+        k = len(get_target(parse_label(label)[0]).classes)
+        assert metric in label_scores(label, np.arange(k), np.eye(k), ["A"] * k), name

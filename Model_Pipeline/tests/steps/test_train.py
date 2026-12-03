@@ -75,10 +75,8 @@ def test_the_predictions_files_hold_every_validation_hour_and_never_the_test_pat
     assert set(state.participant_id) == set("ABCDEF") and len(state) == 6 * 10
     assert set(state.fold.astype(str)) == {"1", "2", "3"} and set(state.model) == {"window_logistic"}
     assert (~state.worn).sum() == 6                                       # hour 4 of each patient is unworn
-    assert list(state.columns[-7:]) == ["severe_akinesia", "discomforting_akinesia", "slight_akinesia",
-                                        "good_kinesia", "slight_dyskinesia", "discomforting_dyskinesia",
-                                        "severe_dyskinesia"]
-    np.testing.assert_allclose(state.iloc[:, -7:].sum(axis=1), 1)
+    assert list(state.columns[-3:]) == ["off", "on", "dyskinetic"]
+    np.testing.assert_allclose(state.iloc[:, -3:].sum(axis=1), 1)
     assert {p.name for p in (tmp_path / "predictions").iterdir()} == {
         f"{t}_{h}.csv" for t in ("sleep", "state", "tremor") for h in ("now", "next_hour")}
 

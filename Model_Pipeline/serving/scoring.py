@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from model_pipeline.core.data import Dataset, Windows
-from model_pipeline.core.targets import ASLEEP, HOUR_INDEX, PARTICIPANT, STATE_GROUPS, TREMOR_SCORES
+from model_pipeline.core.targets import ASLEEP, HOUR_INDEX, PARTICIPANT, TREMOR_SCORES, state_group
 from model_pipeline.models import patient_baseline
 from model_pipeline.utils.logging_setup import get_logger
 from serving.chunks import ChunkStore
@@ -294,8 +294,10 @@ def _windows_by_hour(out, pid: str, origin: datetime, hours: List[datetime]) -> 
     if scored is None or not len(scored.time_s):
         return {}
     probs = scored.probs
-    p_off = probs["state_now"][:, list(STATE_GROUPS["off"])].sum(axis=1) if "state_now" in probs else None
-    p_dys = probs["state_now"][:, list(STATE_GROUPS["dyskinetic"])].sum(axis=1) if "state_now" in probs else None
+    # By the state output's own size: 3 classes, or 7 for v1 (targets.state_group).
+    state = probs.get("state_now")
+    p_off = state[:, list(state_group("off", state.shape[1]))].sum(axis=1) if state is not None else None
+    p_dys = state[:, list(state_group("dyskinetic", state.shape[1]))].sum(axis=1) if state is not None else None
     p_asleep = probs["sleep_now"][:, ASLEEP] if "sleep_now" in probs else None
     tremor = probs.get("tremor_now")
     seconds = np.asarray(scored.time_s, dtype=float)

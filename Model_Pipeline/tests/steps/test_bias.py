@@ -16,6 +16,12 @@ from model_pipeline.tracking.memory_tracker import MemoryTracker
 from tests.steps.fake_models import SPLIT, biased_dataset, pipeline_config
 
 
+# The data draws whose gaps are the kind's alone. With 10 development patients a group's OFF recall is
+# noisy, and some draws also give a chance gap just over 0.10 in another column (sex, or age group after
+# reweighing), which these tests aren't about.
+IMBALANCE_SEED, SIGNAL_SEED = 3, 0
+
+
 @pytest.fixture(autouse=True)
 def fake_family(monkeypatch):
     monkeypatch.setitem(registry.FAMILIES, "fake_hourly", "tests.steps.fake_models:HourlyLogistic")
@@ -74,19 +80,19 @@ def test_a_missing_slice_value_becomes_its_own_unknown_group():
 # ---- scores and the gate ------------------------------------------------------------------------
 
 def frame(y, p_off, people):
-    """A state_now predictions frame: P(off) all on slight_akinesia, the rest on good_kinesia."""
+    """A state_now predictions frame: P(off) on the off class, the rest on on."""
     from model_pipeline.core.targets import STATE_CLASSES
     out = pd.DataFrame({"participant_id": people, "y_true": y})
     for c in STATE_CLASSES:
         out[c] = 0.0
-    out["slight_akinesia"] = p_off
-    out["good_kinesia"] = 1 - np.asarray(p_off)
+    out["off"] = p_off
+    out["on"] = 1 - np.asarray(p_off)
     return out
 
 
 def test_question_rates_count_p_yes_at_the_threshold():
-    # Two OFF hours (classes 1 and 2) and two ON hours (3); P(off) 0.9, 0.4, 0.6, 0.1.
-    f = frame([1.0, 2.0, 3.0, 3.0], [0.9, 0.4, 0.6, 0.1], ["A", "A", "B", "B"])
+    # Two OFF hours (class 0) and two ON hours (1); P(off) 0.9, 0.4, 0.6, 0.1.
+    f = frame([0.0, 0.0, 1.0, 1.0], [0.9, 0.4, 0.6, 0.1], ["A", "A", "B", "B"])
     scores = group_scores("state_now", f, threshold=0.5)
     assert scores["off_recall"] == 0.5 and scores["off_precision"] == 0.5 and scores["off_fpr"] == 0.5
     assert scores["off_auc"] == 0.75                              # from core/metrics, the shared score
@@ -131,7 +137,7 @@ def test_reweighing_makes_group_and_answer_independent():
     group = np.where(rng.random(400) < 0.3, "male", "female")
     # OFF is rarer among men: 20% against 50%.
     off = np.where(group == "male", rng.random(400) < 0.2, rng.random(400) < 0.5)
-    labels = pd.DataFrame({"state_now": np.where(off, 2.0, 3.0)})
+    labels = pd.DataFrame({"state_now": np.where(off, 0.0, 1.0)})   # OFF or ON
     slices = pd.DataFrame({"sex": group})
     w = reweighing_weights(labels, slices, [{"label": "state_now", "metric": "off_recall", "column": "sex"}],
                            max_weight=100)
@@ -140,7 +146,7 @@ def test_reweighing_makes_group_and_answer_independent():
 
 
 def test_unanswered_hours_keep_weight_1_and_weights_are_capped():
-    labels = pd.DataFrame({"state_now": [2.0, 3.0, 3.0, 3.0, np.nan]})
+    labels = pd.DataFrame({"state_now": [0.0, 1.0, 1.0, 1.0, np.nan]})
     slices = pd.DataFrame({"sex": ["male", "female", "female", "female", "male"]})
     failure = [{"label": "state_now", "metric": "off_recall", "column": "sex"}]
     w = reweighing_weights(labels, slices, failure, max_weight=2.0)
@@ -152,7 +158,7 @@ def test_unanswered_hours_keep_weight_1_and_weights_are_capped():
 
 def test_a_gap_from_imbalance_fails_the_gate_alerts_and_reweighing_fixes_it(tmp_path, alerts):
     # OFF is rare in DBS patients and the model reads DBS, so it misses their OFF hours.
-    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=1)
+    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=IMBALANCE_SEED)
     tracker = MemoryTracker()
     out = CheckBias(cfg, tracker).run(candidates, data=data, split=SPLIT)
 
@@ -191,7 +197,7 @@ def test_a_gap_from_imbalance_fails_the_gate_alerts_and_reweighing_fixes_it(tmp_
 
 def test_reweighing_cant_fix_a_gap_from_weaker_signal_so_the_release_is_blocked(tmp_path, alerts):
     # OFF is as common in men as in women, but their movement shows it less: nothing to rebalance.
-    cfg, data, candidates = trained(tmp_path, kind="signal", seed=1)
+    cfg, data, candidates = trained(tmp_path, kind="signal", seed=SIGNAL_SEED)
     with pytest.raises(GateError, match="even after mitigation"):
         CheckBias(cfg, MemoryTracker()).run(candidates, data=data, split=SPLIT)
     report = json.loads((tmp_path / "bias" / "bias.json").read_text(encoding="utf-8"))
@@ -202,7 +208,7 @@ def test_reweighing_cant_fix_a_gap_from_weaker_signal_so_the_release_is_blocked(
 
 
 def test_mitigation_weights_come_from_each_folds_training_patients_only(tmp_path, alerts, monkeypatch):
-    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=1)
+    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=IMBALANCE_SEED)
     seen = []
     real = bias.reweighing_weights
     monkeypatch.setattr(bias, "reweighing_weights", lambda labels, slices, *a, **k: (
@@ -252,7 +258,7 @@ def test_a_validation_failure_set_by_evaluate_is_never_overwritten(tmp_path, ale
 
 
 def test_the_reweighted_candidate_is_held_to_the_validation_gate(tmp_path, alerts):
-    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=1)
+    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=IMBALANCE_SEED)
     cfg["validation_gate"] = {"min": {"cv/state_now/off_auc": 0.99}}  # higher than any model here
     CheckBias(cfg, MemoryTracker()).run(candidates, data=data, split=SPLIT)    # bias passes; select blocks it
     saved = json.loads((tmp_path / "candidates.json").read_text(encoding="utf-8"))
@@ -277,3 +283,20 @@ def test_missing_predictions_say_to_run_train(tmp_path):
     cfg = pipeline_config(tmp_path)
     with pytest.raises(SchemaError, match="run train first"):
         CheckBias(cfg, MemoryTracker()).run([{"name": "x"}], data=biased_dataset(hours=3), split=SPLIT)
+
+
+def test_the_reweighted_candidate_is_built_with_the_tuned_settings(tmp_path, alerts):
+    # Train trains with tune's settings (train.use_tuned), so the reweighted copy must too: it should
+    # differ from the candidate it replaces only in its training weights.
+    from model_pipeline.experiments import candidate_fingerprint, write_tuned
+    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=IMBALANCE_SEED)
+    [(name, template)] = registry.candidates(cfg)
+    write_tuned(tmp_path, {name: {"params": {"C": 0.5}, "candidate_hash": candidate_fingerprint(template),
+                                  "split_hash": SPLIT.hash, "data_hash": "tuned-on"}})
+    cfg["train"]["use_tuned"] = True
+    _, mitigated = CheckBias(cfg, MemoryTracker()).run(candidates, data=data, split=SPLIT)
+    assert registry.load(mitigated["model_dir"]).params["C"] == 0.5
+    # Without use_tuned it keeps its config's setting.
+    cfg["train"]["use_tuned"] = False
+    _, mitigated = CheckBias(cfg, MemoryTracker()).run(candidates, data=data, split=SPLIT)
+    assert registry.load(mitigated["model_dir"]).params["C"] == 1.0

@@ -4,6 +4,7 @@ import pytest
 
 from model_pipeline.core.data import Dataset, Windows, WindowSpec
 from model_pipeline.core.errors import ConfigError, ModelError
+from model_pipeline.core.targets import STATE_SCORES
 from model_pipeline.models.motor_causal_transformer.data import (
     answered_hours, batches, collate, make_example, prepare, tile_chunks)
 from model_pipeline.models.motor_causal_transformer.tokens import EVENT_FIELDS
@@ -34,7 +35,7 @@ def dataset():
             answered = pid == "P1" and 3 <= h <= 9
             asleep = h == 6
             labels.append({"sleep_now": float(asleep) if answered else np.nan,
-                           "state_now": float(h % 7) if answered and not asleep else np.nan,
+                           "state_now": float(h % 3) if answered and not asleep else np.nan,   # OFF, ON, dyskinetic
                            "tremor_now": float(h % 3) if answered and not asleep else np.nan,
                            "sleep_next_hour": np.nan, "state_next_hour": np.nan, "tremor_next_hour": np.nan})
     events = pd.DataFrame([{"participant_id": "P1", "time_s": 4 * H + 5.0, "kind": "dose", "ledd": 100.0,
@@ -67,7 +68,7 @@ def test_an_example_is_its_hours_with_past_in_front():
     e = make_example(rec, start_hour=4, hours=3, past_h=1)
     assert e.time_s[0] == 3 * H and e.time_s[-1] == 7 * H - 10 and e.n_input == len(e.time_s)
     assert e.hours.tolist() == [4, 5, 6]
-    assert e.targets[:, LABELS.index("state_now")][0] == 4.0 and np.isnan(e.targets[2, 1])   # hour 6 asleep
+    assert e.targets[:, LABELS.index("state_now")][0] == 1.0 and np.isnan(e.targets[2, 1])   # hour 6 asleep
     assert e.has_graded_windows and e.check_ins == 0
     a = int(np.searchsorted(rec.time_s, 3 * H))
     np.testing.assert_array_equal(e.events, rec.events[a:a + e.n_input])
@@ -94,7 +95,8 @@ def test_check_ins_go_on_answered_waking_hours_past_included_with_that_hours_ans
         assert len(at) == e.check_ins
         for i, h in zip(at, hours):
             assert h in (3, 4, 7, 8)                                   # answered and awake; 5 unworn, 6 asleep
-            assert e.events[i, F["kinesia"]] == pytest.approx((rec.answer("state_now", h) - 3) / 3)
+            # The simulated answer is the state's score: -1 OFF, 0 ON, +1 dyskinetic (hours 3, 4, 7, 8: -1, 0, 0, +1).
+            assert e.events[i, F["kinesia"]] == STATE_SCORES[int(rec.answer("state_now", h))]
             assert e.events[i, F["tremor"]] == pytest.approx(rec.answer("tremor_now", h) / 2)
         seen_hours |= set(hours.tolist())
         seen_past |= bool((hours < 5).any())
@@ -134,7 +136,7 @@ def test_collate_pads_after_the_real_windows_and_marks_graded_ones():
     assert not b.valid[0, long.n_input:].any() and (b.hour_of_window[0, long.n_input:] == -1).all()
     assert b.patient.shape == (2, 1, 2) and b.hours.tolist() == [[4, 5], [1, 2]]
     assert c.graded[0].sum() == 360 and not c.graded[0, :360].any()   # hour 4 graded (5 unworn), not hour 3
-    assert b.targets["state_now"][0].tolist()[0] == 4.0 and np.isnan(b.targets["state_now"][1]).all()
+    assert b.targets["state_now"][0].tolist()[0] == 1.0 and np.isnan(b.targets["state_now"][1]).all()
 
 
 def test_refuses_bad_settings_and_batches():

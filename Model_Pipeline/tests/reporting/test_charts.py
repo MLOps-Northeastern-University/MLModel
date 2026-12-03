@@ -12,8 +12,8 @@ def state_frame(y, predicted, seeds=(0,), worn=None):
     """Prediction rows for state_now: each hour's most likely class is `predicted`."""
     parts = []
     for seed in seeds:
-        probs = np.full((len(y), 7), 0.01)
-        probs[np.arange(len(y)), predicted] = 0.94
+        probs = np.full((len(y), len(STATE_CLASSES)), 0.01)
+        probs[np.arange(len(y)), predicted] = 0.98
         frame = pd.DataFrame({"participant_id": "A", "hour_index": np.arange(len(y)), "fold": "1", "seed": seed,
                               "model": "m", "worn": True if worn is None else worn, "no_dbs": True,
                               "y_true": np.asarray(y, dtype=float)})
@@ -22,24 +22,26 @@ def state_frame(y, predicted, seeds=(0,), worn=None):
 
 
 def test_the_confusion_matrix_counts_only_scored_hours_and_knows_the_seeds():
-    y = [0, 0, 3, 3, np.nan, 6]
-    predicted = [0, 3, 3, 3, 3, 3]
+    y = [0, 0, 1, 1, np.nan, 2]
+    predicted = [0, 1, 1, 1, 1, 1]
     worn = np.array([True, True, True, True, True, False])
     counts, names, seeds = charts.confusion_counts("state_now", state_frame(y, predicted, worn=worn))
-    assert names == ["-3", "-2", "-1", "0", "+1", "+2", "+3"] and seeds == 1
-    assert counts[0, 0] == 1 and counts[0, 3] == 1 and counts[3, 3] == 2 and counts.sum() == 4
+    assert names == ["OFF", "ON", "Dyskinetic"] and seeds == 1
+    assert counts.shape == (3, 3)
+    assert counts[0, 0] == 1 and counts[0, 1] == 1 and counts[1, 1] == 2 and counts.sum() == 4   # unworn not counted
     counts, _, seeds = charts.confusion_counts("state_now", state_frame(y, predicted, seeds=(0, 1), worn=worn))
     assert seeds == 2 and counts.sum() == 8
 
 
-def test_class_names_are_the_diary_scores_where_there_are_some():
+def test_class_names_are_the_states_the_diary_scores_or_the_names():
+    assert charts.class_names("state_now") == charts.class_names("state_next_hour") == ["OFF", "ON", "Dyskinetic"]
     assert charts.class_names("sleep_now") == ["awake", "asleep"]
     assert charts.class_names("tremor_next_hour") == ["0", "1", "2"]
 
 
 def test_chance_is_where_guessing_lands():
     assert charts.chance_level("state_now", "off_auc") == 0.5
-    assert charts.chance_level("state_now", "balanced_accuracy") == pytest.approx(1 / 7)
+    assert charts.chance_level("state_now", "balanced_accuracy") == pytest.approx(1 / 3)
     assert charts.chance_level("sleep_now", "balanced_accuracy") == 0.5
     assert charts.chance_level("state_now", "score_spearman") == 0.0
     assert charts.chance_level("state_now", "macro_f1") is None

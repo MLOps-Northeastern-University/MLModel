@@ -190,6 +190,26 @@ P(OFF), P(ON) and P(dyskinetic) are now sums over the waking state, so they mean
 - The dyskinesia likelihood is P(dyskinetic).
 - Backend's monitoring endpoints stop deriving tremor from OFF risk.
 
+**Update (2026-12-03): the waking state is 3 classes.** _Decided by Sam Selvaraj._ The state output is
+now OFF (kinesia −3 to −1), ON (0) and dyskinetic (+1 to +3), one probability each, instead of the 7
+kinesia scores. Sleep and tremor are unchanged, and so are both horizons.
+
+- `core/targets.py`: `STATE_CLASSES = (off, on, dyskinetic)`, the label is the kinesia score's sign + 1,
+  and each broad state is one class (`STATE_GROUPS`). The classes keep scores −1, 0, +1, so the expected
+  score and the transformer's distance term still treat OFF and dyskinetic as furthest apart.
+- Check-ins given to the model as inputs are the same: the answer's sign (−1, 0, +1), live and in the
+  simulated check-ins of training.
+- The headline metrics are per-class accuracy (`recall_off`, `recall_on`, `recall_dyskinetic`, and tremor's
+  `recall_none` …), first in every comparison; the AUCs stay. The −3 to +3 severity ranking is gone.
+- P(OFF) and P(dyskinetic) come out as before, so the engine's outputs, the Backend and Careportal don't
+  change. Models trained before (v1, 7 classes) are still read right: `targets.state_group` picks the
+  classes by the output's size, so the engine can serve v1 until a 3-class model replaces it.
+- Settings tuned for 7 classes aren't reused: the candidate's fingerprint includes its classes.
+
+**Why:** The product shows the chance of OFF and of dyskinesia, never how severe. The diary's severity
+levels are few and noisy per patient, and splitting OFF into three classes spread the few OFF hours
+thin. Three classes say what the timeline shows. What's lost: the model can't tell slight from severe OFF.
+
 ### How OFF is defined and counted
 
 _Owner: Sam Selvaraj · Decided: 2026-11-10_
@@ -204,6 +224,8 @@ Akinesia (the labels) or tremor above a threshold (the dashboard today). Section
 **Update (2026-11-11, later):** The state is now the kinesia score −3 to +3 plus asleep (see Outputs). OFF is still akinesia: the sum of the −3 to −1 classes.
 
 **Update (2026-11-12):** Asleep moved to its own sleep output (see Outputs), so the state is the waking kinesia score only and sleep hours have no state label. OFF is unchanged: the sum of the −3 to −1 classes, now of the waking state.
+
+**Update (2026-12-03):** The waking state is 3 classes (see Outputs). OFF is unchanged, the diary's −3 to −1, now one class.
 
 ### Inputs
 

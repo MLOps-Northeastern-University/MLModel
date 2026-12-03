@@ -6,7 +6,8 @@ Each target is defined once here, so a definition (such as what counts as OFF)
 changes in one place. See MODEL.md, Decisions: Outputs, and How OFF is defined.
 
     sleep    asleep or awake: 2 classes (the diary's "Sleep" against any kinesia answer)
-    state    the waking state, the diary's kinesia score -3 to +3: 7 classes; no label in sleep hours
+    state    the waking state, from the diary's kinesia score: 3 classes, OFF (-3 to -1, akinesia),
+             ON (0) and dyskinetic (+1 to +3); no label in sleep hours
     tremor   the diary's tremor score 0 to 2: 3 classes; no label in sleep hours
 
 Each is predicted as one softmax. Sleep is its own output rather than an eighth state class: as a
@@ -15,8 +16,8 @@ within patients went from 0.35 to 0.75 AUC in the prototype's cross-validation (
 The rest is worked out from the class probabilities:
 
     P(asleep)        the sleep output's "asleep" class
-    P(off)           sum of the STATE_GROUPS["off"] classes (scores -3 to -1, akinesia), if awake
-    expected score   sum of score x probability, using KINESIA_SCORES or TREMOR_SCORES
+    P(off)           the state output's "off" class (STATE_GROUPS), if awake
+    expected score   sum of score x probability, using STATE_SCORES (-1, 0, +1) or TREMOR_SCORES
     P(any tremor)    P(1) + P(2)
 
 A label is a target at a horizon: state_now is this hour's state, state_next_hour
@@ -30,6 +31,7 @@ are left out of training and scoring, never counted as 0.
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
+import numpy as np
 import pandas as pd
 
 from model_pipeline.core.errors import ConfigError, SchemaError
@@ -38,13 +40,21 @@ from model_pipeline.core.errors import ConfigError, SchemaError
 SLEEP_CLASSES = ("awake", "asleep")
 AWAKE, ASLEEP = 0, 1
 
-# Waking-state classes: the 7 kinesia scores in order. Index = score + 3.
-STATE_CLASSES = (
+# The diary's kinesia scores, -3 (severe akinesia) to +3 (severe dyskinesia).
+KINESIA_SCORES = (-3, -2, -1, 0, 1, 2, 3)
+# Waking-state classes: the kinesia score's sign. Index = sign + 1. The model predicts the broad
+# state, not how severe it is (MODEL.md, Decisions: Outputs). The scores keep the order for the
+# expected score and the transformer's distance term: OFF and dyskinetic are furthest apart.
+STATE_CLASSES = ("off", "on", "dyskinetic")
+STATE_SCORES = (-1, 0, 1)
+# The broad waking states, as the state classes whose probabilities add up to them.
+STATE_GROUPS = {"off": (0,), "on": (1,), "dyskinetic": (2,)}
+# Models trained before the 3-class change (v1) give a probability per kinesia score: their classes
+# and groups, so the engine can still serve them until a 3-class model replaces them.
+SEVEN_CLASS_STATE_CLASSES = (
     "severe_akinesia", "discomforting_akinesia", "slight_akinesia", "good_kinesia",
     "slight_dyskinesia", "discomforting_dyskinesia", "severe_dyskinesia")
-KINESIA_SCORES = (-3, -2, -1, 0, 1, 2, 3)
-# The broad waking states, as the state classes whose probabilities add up to them.
-STATE_GROUPS = {"off": (0, 1, 2), "on": (3,), "dyskinetic": (4, 5, 6)}
+SEVEN_CLASS_STATE_GROUPS = {"off": (0, 1, 2), "on": (3,), "dyskinetic": (4, 5, 6)}
 
 # Tremor classes. Index = score.
 TREMOR_CLASSES = ("none", "weak_or_slight", "strong_or_severe")
@@ -123,8 +133,8 @@ def _sleep(table):
 
 def _state(table):
     score = _read_scores(table, KINESIA_SCORE, KINESIA_SCORES)
-    # score -3..+3 -> class 0..6; a sleep hour has no waking state.
-    return (score + 3).mask(table[KINESIA_TEXT] == SLEEP)
+    # score -3..-1 -> 0 (OFF), 0 -> 1 (ON), +1..+3 -> 2 (dyskinetic); a sleep hour has no waking state.
+    return (np.sign(score) + 1).mask(table[KINESIA_TEXT] == SLEEP)
 
 
 def _tremor(table):
@@ -135,9 +145,33 @@ def _tremor(table):
 
 TARGETS = {
     "sleep": Target("sleep", SLEEP_CLASSES, (None, None), (KINESIA_TEXT, KINESIA_SCORE), _sleep),
-    "state": Target("state", STATE_CLASSES, KINESIA_SCORES, (KINESIA_TEXT, KINESIA_SCORE), _state),
+    "state": Target("state", STATE_CLASSES, STATE_SCORES, (KINESIA_TEXT, KINESIA_SCORE), _state),
     "tremor": Target("tremor", TREMOR_CLASSES, TREMOR_SCORES, (KINESIA_TEXT, TREMOR_SCORE), _tremor),
 }
+
+
+def state_group(group, n_classes):
+    """The state output's classes that make up a broad state, for a model with n_classes of them:
+    3 now, or 7 for a model trained before the 3-class change (v1), still served until replaced.
+
+    Raises:
+        ConfigError: Not a state group, or a state output of another size.
+    """
+    groups = {len(STATE_CLASSES): STATE_GROUPS, len(KINESIA_SCORES): SEVEN_CLASS_STATE_GROUPS}.get(n_classes)
+    if groups is None or group not in groups:
+        raise ConfigError(f"no state group {group!r} for a state output of {n_classes} classes")
+    return groups[group]
+
+
+def classes_and_scores(target, n_classes):
+    """A target's class names and scores for an output of n_classes: the target's own, or for the
+    state the 7 kinesia scores of a model from before the 3-class change. None for any other size."""
+    t = get_target(target)
+    if n_classes == len(t.classes):
+        return t.classes, t.scores
+    if target == "state" and n_classes == len(SEVEN_CLASS_STATE_CLASSES):
+        return SEVEN_CLASS_STATE_CLASSES, KINESIA_SCORES
+    return None
 
 
 def label_name(target, horizon):

@@ -40,15 +40,15 @@ def environment(tmp_path, monkeypatch):
 
 
 def dataset(pids=("A", "B", "C", "D"), n_hours=10, seed=0):
-    """Windows every 2 min (30 an hour), none worn in hour 4; the movement follows the state (OFF or good)."""
+    """Windows every 2 min (30 an hour), none worn in hour 4; the movement follows the state (OFF or ON)."""
     rng = np.random.default_rng(seed)
     windows, hours, labels = {}, [], []
     for pid in pids:
         t = np.arange(0, n_hours * H, 120.0)
-        states = np.tile([0.0, 3.0], n_hours // 2)
+        states = np.tile([0.0, 1.0], n_hours // 2)   # OFF and ON (core/targets.STATE_CLASSES)
         rng.shuffle(states)
         signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // H).astype(int)][:, None, None] * 0.2
+        signal += states[(t // H).astype(int)][:, None, None] * 0.6   # ON hours move 0.6 more than OFF
         windows[pid] = Windows(t, (t // H) != UNWORN_HOUR, signal)
         for h in range(n_hours):
             hours.append({"participant_id": pid, "hour_index": h})
@@ -75,7 +75,7 @@ def test_learns_the_state_and_follows_the_contract_on_new_patients(family, param
     p_off = out.p_state("state_now", "off")
     state = data.subset(["D"]).labels["state_now"].to_numpy()
     worn = out.hours.hour_index.to_numpy() != UNWORN_HOUR
-    assert p_off[worn & (state == 0)].min() > p_off[worn & (state == 3)].max()
+    assert p_off[worn & (state == 0)].min() > p_off[worn & (state == 1)].max()
 
 
 @pytest.mark.parametrize("family, params", FAMILIES)

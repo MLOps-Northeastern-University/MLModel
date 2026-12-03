@@ -77,3 +77,12 @@ def test_a_leakage_check_turned_off_stays_off(tmp_path):
 def test_bad_candidate_names_are_refused(tmp_path, chosen, match):
     with pytest.raises(ValueError, match=match):
         choose_candidates(make_config(tmp_path), chosen)
+
+
+def test_the_gates_are_at_their_real_settings():
+    # The temporary loosening for E2E test 4 (2026-12-02) is undone: floors at chance, a 0.15 AUC gap.
+    cfg = load_config()
+    assert cfg["validation_gate"]["min"] == {"cv/state_now/off_auc": 0.5, "cv/tremor_now/any_tremor_auc": 0.5}
+    assert [(c["label"], c["metric"], c["max_gap"]) for c in cfg["bias"]["checks"]] == [
+        ("state_now", "off_auc", 0.15), ("tremor_now", "any_tremor_auc", 0.15), ("sleep_now", "asleep_auc", 0.15)]
+    assert len(cfg["release_gate"]["rules"]) == 6

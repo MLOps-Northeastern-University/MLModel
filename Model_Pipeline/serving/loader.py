@@ -43,7 +43,8 @@ from serving.settings import Settings
 logger = get_logger(__name__)
 
 # The inputs the engine can build today (serving/inputs.py). A model needing another is refused.
-SUPPORTED_NEEDS = ("windows",)
+# Kept with the model registry, so training's selection leaves out what the engine would refuse.
+SUPPORTED_NEEDS = model_registry.ENGINE_NEEDS
 SELF_TEST_PARTICIPANT = reference.PARTICIPANT_ID
 # A version that failed isn't tried again on every check, only after this long (or once another is active).
 FAILED_RETRY_SECONDS = 600

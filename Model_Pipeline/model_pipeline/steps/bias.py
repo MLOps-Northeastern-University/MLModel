@@ -340,7 +340,7 @@ def evaluate_candidate(frames, slices, opts):
 
 def answer_of(label, metric, y):
     """What a failing metric is about, per hour, for reweighing: the question's yes/no
-    (off_recall -> OFF or not), a class's yes/no (recall_slight_akinesia), or the class itself."""
+    (off_recall -> OFF or not), a class's yes/no (recall_dyskinetic), or the class itself."""
     target, _ = parse_label(label)
     for question, members in QUESTIONS[target].items():
         if metric.startswith(question + "_"):
@@ -464,6 +464,7 @@ class CheckBias:
         self.out = self.artifacts / "bias"
         self.selection_metric = (cfg.get("selection") or {}).get("metric")
         self._built = None
+        self._split = None
 
     def run(self, candidates, data=None, split=None, templates=None):
         """Check every candidate; return them with their bias gate, plus any mitigated ones.
@@ -481,6 +482,7 @@ class CheckBias:
         if not candidates:
             raise ConfigError("the bias step needs the candidates train trained")
         split = split or _read_split(self.cfg)
+        self._split = split
         predictions = read_predictions(self.artifacts / "predictions", sorted(LABEL_NAMES))
         if data is None:
             data = self._load(split, [c["name"] for c in candidates], templates)
@@ -537,8 +539,15 @@ class CheckBias:
         if templates is not None:
             return templates.get(name)
         if self._built is None:
+            from model_pipeline.experiments import fresh, read_tuned
             from model_pipeline.models.registry import candidates as build_candidates
-            self._built = dict(build_candidates(self.cfg))
+            models = build_candidates(self.cfg)
+            # With the settings tune chose, as train trained them: a reweighted candidate then differs
+            # from the one it replaces only in its training weights, so their costs compare fairly.
+            if (self.cfg.get("train") or {}).get("use_tuned") and self._split is not None:
+                tuned = read_tuned(self.artifacts, models, self._split)
+                models = [(n, fresh(m, tuned[n]["params"]) if n in tuned else m) for n, m in models]
+            self._built = dict(models)
         return self._built.get(name)
 
     def _should_mitigate(self, name):
