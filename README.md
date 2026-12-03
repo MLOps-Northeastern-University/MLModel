@@ -57,6 +57,8 @@ docker compose run --rm pipeline    # the pipeline on 5 participants, 1.08 GB do
 
 To run it without Docker, on Python 3.12, see the [quick start in Data_Pipeline/README.md](Data_Pipeline/README.md#quick-start-only-docker-needed). Both pipelines also run as DAGs on one Airflow, in [airflow/](airflow/README.md).
 
+To stand up the whole deployment in your own Google Cloud project (the Backend, the engine, the scheduled jobs and monitoring), follow [REPLICATION.md](REPLICATION.md).
+
 ## Running tests
 
 From `Data_Pipeline/` or `Model_Pipeline/`: `docker compose run --rm tests`, or `pytest -v` with Python 3.12. The DAGs' tests run in the Airflow image: `docker compose run --rm tests` in `airflow/`. The tests use small synthetic files, so they download nothing.
