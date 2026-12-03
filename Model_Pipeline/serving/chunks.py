@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List
 
 import numpy as np
+from fsspec.implementations.local import LocalFileSystem
 
 from model_pipeline.steps import register
 
@@ -116,7 +117,11 @@ class ChunkStore:
         name = f"{header['start_ms']}-{header['rate_hz']}-{header['samples']}-w{int(worn_minutes)}.cla1"
         path = register._join(self._folder(patient, hour_of(header["start_ms"])), name)
         fs, inner = register._fs(path)
-        fs.makedirs(inner.rsplit("/", 1)[0], exist_ok=True)
+        # Only a folder needs its parents made. GCS has no folders, and gcsfs's makedirs looks up the
+        # whole bucket, which deploy.py's smoke test may not: it's granted chunks/deploy-smoke only
+        # (infra/deploy_access.tf). As in store.py's HourStore.put.
+        if isinstance(fs, LocalFileSystem):
+            fs.makedirs(inner.rsplit("/", 1)[0], exist_ok=True)
         with fs.open(inner, "wb") as f:
             f.write(data)
         return ChunkRef(path, header["start_ms"], header["rate_hz"], header["samples"], int(worn_minutes))
