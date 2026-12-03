@@ -104,6 +104,8 @@ def test_the_step_writes_the_files_and_passes_a_good_candidate(cfg):
 
 
 def test_a_candidate_below_the_gate_is_marked_failed_not_raised(cfg):
+    # Its own floors, so the test doesn't depend on model.yaml's (replaced, not merged into).
+    cfg["validation_gate"]["min"] = {"cv/state_now/off_auc": 0.5, "cv/tremor_now/any_tremor_auc": 0.5}
     candidates = write_run(cfg, predictions(), {"cv/state_now/off_auc": 0.45})
     [c] = EvaluateModel(cfg, MemoryTracker()).run(candidates)
     assert not c["gates_passed"]
