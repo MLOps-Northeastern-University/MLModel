@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from model_pipeline.core.data import Dataset, Windows
-from model_pipeline.core.targets import ASLEEP, HOUR_INDEX, PARTICIPANT, STATE_GROUPS
+from model_pipeline.core.targets import ASLEEP, HOUR_INDEX, PARTICIPANT, STATE_GROUPS, TREMOR_SCORES
 from model_pipeline.models import patient_baseline
 from model_pipeline.utils.logging_setup import get_logger
 from serving.chunks import ChunkStore
@@ -73,9 +73,12 @@ class HourScore:
     final: bool                              # the hour had ended (plus grace) when scored
     worn_windows: int
     probs: Optional[Dict[str, List[float]]]  # per label, per class; None for an hour with no worn window
-    outputs: Dict[str, float]                # p_off, p_asleep, p_any_tremor, as the labels allow
+    # p_off, p_dyskinetic, p_asleep, p_any_tremor and tremor_score (the expected diary tremor, 0 to 2),
+    # as the labels allow
+    outputs: Dict[str, float]
     # Each worn window of the hour, for a model that scores windows: "t" its start in seconds into
-    # the hour, and "p_off" and "p_asleep" as the labels allow. None for a model that doesn't.
+    # the hour, and as the labels allow "p_off", "p_dyskinetic", "p_asleep", "p_any_tremor" and
+    # "tremor" (the expected diary tremor, 0 to 2). None for a model that doesn't.
     windows: Optional[Dict[str, list]] = None
 
     def to_dict(self) -> dict:
@@ -273,23 +276,28 @@ class Scorer:
         outputs = {}
         if "state_now" in out.labels:
             outputs["p_off"] = round(float(out.p_state("state_now", "off")[row]), 6)
+            outputs["p_dyskinetic"] = round(float(out.p_state("state_now", "dyskinetic")[row]), 6)
         if "sleep_now" in out.labels:
             outputs["p_asleep"] = round(float(out.p_asleep("sleep_now")[row]), 6)
         if "tremor_now" in out.labels:
             outputs["p_any_tremor"] = round(1.0 - float(out.probs["tremor_now"][row][0]), 6)
+            outputs["tremor_score"] = round(float(np.dot(out.probs["tremor_now"][row], TREMOR_SCORES)), 6)
         return HourScore(hour, final, worn, probs, outputs, windows)
 
 
 def _windows_by_hour(out, pid: str, origin: datetime, hours: List[datetime]) -> Dict[datetime, Dict[str, list]]:
     """Each asked-for hour's worn windows, from the model's window outputs: start (seconds into the
-    hour), P(OFF) if awake (the OFF states' sum, as the hour's p_off) and P(asleep). Empty for a
-    model without window outputs."""
+    hour), P(OFF) and P(dyskinetic) if awake (their states' sums, as the hour's p_off), P(asleep),
+    P(any tremor) and the expected tremor (0 to 2, as the hour's tremor_score). Empty for a model
+    without window outputs."""
     scored = (out.windows or {}).get(pid)
     if scored is None or not len(scored.time_s):
         return {}
     probs = scored.probs
     p_off = probs["state_now"][:, list(STATE_GROUPS["off"])].sum(axis=1) if "state_now" in probs else None
+    p_dys = probs["state_now"][:, list(STATE_GROUPS["dyskinetic"])].sum(axis=1) if "state_now" in probs else None
     p_asleep = probs["sleep_now"][:, ASLEEP] if "sleep_now" in probs else None
+    tremor = probs.get("tremor_now")
     seconds = np.asarray(scored.time_s, dtype=float)
     result = {}
     for hour in hours:
@@ -300,7 +308,11 @@ def _windows_by_hour(out, pid: str, origin: datetime, hours: List[datetime]) -> 
         windows = {"t": np.round(seconds[inside] - lo, 1).tolist()}
         if p_off is not None:
             windows["p_off"] = np.round(p_off[inside], 4).tolist()
+            windows["p_dyskinetic"] = np.round(p_dys[inside], 4).tolist()
         if p_asleep is not None:
             windows["p_asleep"] = np.round(p_asleep[inside], 4).tolist()
+        if tremor is not None:
+            windows["p_any_tremor"] = np.round(1.0 - tremor[inside, 0], 4).tolist()
+            windows["tremor"] = np.round(tremor[inside] @ np.asarray(TREMOR_SCORES, dtype=float), 4).tolist()
         result[hour] = windows
     return result

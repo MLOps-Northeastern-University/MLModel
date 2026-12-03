@@ -5,7 +5,8 @@
     GET  /v1/model    the version served, what it needs and predicts, the one before, the last check
     POST /v1/score    score a patient's hours: {"patient": {"id", "affected_side"}, "hours": [...]};
                       each hour comes back with its scores, whether it's final, and (for a model
-                      that scores windows) every worn 10-s window's P(OFF) if awake and P(asleep)
+                      that scores windows) every worn 10-s window's P(OFF) and P(dyskinetic) if
+                      awake, P(asleep), P(any tremor) and the expected tremor (0 to 2)
 
 Who may call it is Cloud Run's to enforce, before a request reaches this code: the service allows
 only the Backend's accounts (run.invoker, infra/engine.tf), and can be limited to traffic from
