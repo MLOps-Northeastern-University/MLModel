@@ -138,7 +138,7 @@ class MlflowTracker(Tracker):
             name = f"{folder}/{name}" if folder else name
             size_mb = file.stat().st_size / 1024 / 1024
             skipped.append(f"{name} ({size_mb:.0f} MB)")
-            logger.warning("not uploaded to MLflow, over its %d MB limit: %s (%.0f MB); it stays with the run's outputs",
+            logger.warning("not uploaded to MLflow, over its %d MB limit: %s (%.0f MB); kept with the run's outputs",
                            MAX_UPLOAD_BYTES // (1024 * 1024), name, size_mb,
                            extra={"event": "artifact_too_large", "artifact": name, "bytes": file.stat().st_size})
         run = self.client.get_run(run_id)

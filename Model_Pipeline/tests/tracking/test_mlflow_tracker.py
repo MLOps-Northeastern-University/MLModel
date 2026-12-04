@@ -75,7 +75,8 @@ def test_a_file_over_the_upload_limit_is_left_out_and_named(tracker, tmp_path, m
         tracker.log_artifact(big)
     listed = {a.path for a in tracker.client.list_artifacts(run_id, "model/boosting")}
     assert listed == {"model/boosting/params.json", "model/boosting/weights"}
-    assert [a.path for a in tracker.client.list_artifacts(run_id, "model/boosting/weights")] ==         ["model/boosting/weights/scaler"]
+    weights = [a.path for a in tracker.client.list_artifacts(run_id, "model/boosting/weights")]
+    assert weights == ["model/boosting/weights/scaler"]
     assert "big.bin" not in {a.path for a in tracker.client.list_artifacts(run_id)}
     tag = get_run(tracker, run_id).data.tags["skipped_artifacts"]
     assert "model/boosting/weights/classifiers" in tag and "big.bin" in tag
