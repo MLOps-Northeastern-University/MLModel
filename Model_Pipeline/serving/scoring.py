@@ -14,11 +14,15 @@ For each call:
        which score exactly as their windows would (models/patient_baseline.py). A past hour whose
        sums are missing, or were computed with an orientation its bout no longer has, is cut and
        featurised again first.
-    4. The model scores the hours; each comes back with its probabilities and the summaries the
+    4. A model that reads events and patients (the transformer) also gets the hours of past it scores
+       with (its score_past_h), the doses (as LEDD, serving/doses.py: a drug the table doesn't know is
+       left out, with a warning, and the hour still scored) and check-ins the Backend sent, and the
+       patient's DBS (not set: no) with the watch on the more affected side, as the app has it worn.
+    5. The model scores the hours; each comes back with its probabilities and the summaries the
        model pipeline defines (P(OFF) if awake, P(asleep), P(any tremor)). A model that scores
        10-s windows also gives each worn window's P(OFF) if awake and P(asleep), so the care
        portal's timeline can be zoomed in down to a single window.
-    5. Every hour that has ended (plus the grace period) is kept with its sums, so it's the past of
+    6. Every hour that has ended (plus the grace period) is kept with its sums, so it's the past of
        the next call and never cut again unless a late chunk arrives for it.
 
 A patient's calls run one at a time in this process (the feature cache is per patient); different
@@ -35,11 +39,12 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from model_pipeline.core.data import Dataset, Windows
+from model_pipeline.core.data import PATIENT_COLUMNS, Dataset, Windows
 from model_pipeline.core.targets import ASLEEP, HOUR_INDEX, PARTICIPANT, TREMOR_SCORES, state_group
 from model_pipeline.models import patient_baseline
 from model_pipeline.utils.logging_setup import get_logger
 from serving.chunks import ChunkStore
+from serving.doses import Dose, check_in_events, dose_events, within
 from serving.loader import LoadedModel, ModelHolder
 from serving.store import HourRecord, HourStore, store_key
 from serving.windows import HourWindows, config_key, cut_hour, data_config, orient, turned_by_window, windows_of
@@ -49,6 +54,7 @@ logger = get_logger(__name__)
 HOUR = timedelta(hours=1)
 SIDES = ("left", "right")
 MAX_HOURS = 72                  # hours one call may ask for
+MAX_EVENTS = 2000               # doses, and check-ins, one call may send
 ORIENTATION_CONTEXT_H = 24      # past hours the orientation looks at, for a model without the baseline
 READERS = 16                    # past hours read from the store at once
 
@@ -65,6 +71,14 @@ class InputsMissing(ScoringError):
 class Patient:
     id: str
     affected_side: Optional[str] = None      # "left" or "right": the watch is on the more affected side
+    dbs: Optional[bool] = None               # deep brain stimulation; not set is scored as no
+
+
+@dataclass(frozen=True)
+class CheckIn:
+    answered_at: datetime
+    kinesia: Optional[int] = None            # -3 to 3
+    tremor: Optional[int] = None             # 0 to 2
 
 
 @dataclass(frozen=True)
@@ -129,8 +143,10 @@ class Scorer:
         with self._guard:
             return self._locks[patient]
 
-    def score(self, patient: Patient, hours: Sequence[datetime], now: Optional[datetime] = None) -> ScoreResult:
-        """Score these hours of the patient's (UTC hour starts; the current one may be included).
+    def score(self, patient: Patient, hours: Sequence[datetime], now: Optional[datetime] = None,
+              doses: Sequence[Dose] = (), check_ins: Sequence[CheckIn] = ()) -> ScoreResult:
+        """Score these hours of the patient's (UTC hour starts; the current one may be included), with the
+        doses and check-ins the Backend sent, for a model that reads them.
 
         Raises:
             NotReady: No model is loaded.
@@ -150,7 +166,7 @@ class Scorer:
         if wanted[-1] > floor_hour(now):
             raise ScoringError(f"{wanted[-1].isoformat()} hasn't started yet")
         with self._lock_for(patient.id):
-            return self._score(served, patient, wanted, now)
+            return self._score(served, patient, wanted, now, doses, check_ins)
 
     # ---- one call --------------------------------------------------------------------------------
 
@@ -161,14 +177,18 @@ class Scorer:
         refs = self.chunks.hour(patient.id, hour)
         return cut_hour(hour, [(ref, self.chunks.read(ref)) for ref in refs], self.cfg)
 
-    def _score(self, served: LoadedModel, patient: Patient, wanted: List[datetime], now: datetime) -> ScoreResult:
+    def _score(self, served: LoadedModel, patient: Patient, wanted: List[datetime], now: datetime,
+               doses: Sequence[Dose] = (), check_ins: Sequence[CheckIn] = ()) -> ScoreResult:
         model, store, pid = served.model, self.store_for(served), patient.id
         settings = patient_baseline.check_settings(model.params.get("baseline"))
         window_h = settings["window_h"] if settings["mode"] != "none" else 0
+        # Hours of past the model scores each hour with (the transformer's score_past_h), given as windows.
+        lead_h = int(model.params.get("score_past_h") or 0) if "events" in model.needs else 0
         first, last = wanted[0], wanted[-1]
         # Every hour from the first asked for to the last is cut: the ones between still feed the baseline.
         span = [first + HOUR * k for k in range(int((last - first) / HOUR) + 1)]
-        context_h = max(window_h, ORIENTATION_CONTEXT_H)
+        lead = [first - HOUR * k for k in range(lead_h, 0, -1)]
+        context_h = max(window_h, ORIENTATION_CONTEXT_H, lead_h)
         past = [first - HOUR * k for k in range(context_h, 0, -1)]
         cut = {hour: self._cut(patient, hour) for hour in span}
 
@@ -200,14 +220,26 @@ class Scorer:
                 record = kept[hour]
                 sums[hour] = (record.count, record.s1, record.s2)
 
-        origin = history_hours[0] if history_hours else first
+        for hour in lead:
+            if hour not in cut:
+                cut[hour] = self._cut(patient, hour)
+        given = lead + span                          # the hours whose windows the model reads
+        origin = min(history_hours[0] if history_hours else first, given[0])
         history = self._history(sums, history_hours, origin) if window_h else None
-        windows = windows_of([cut[h] for h in span],
-                             [orient(cut[h].signal, turned[h], patient.affected_side, self.cfg) for h in span], origin)
+        windows = windows_of([cut[h] for h in given],
+                             [orient(cut[h].signal, turned[h], patient.affected_side, self.cfg) for h in given],
+                             origin)
         table = pd.DataFrame({PARTICIPANT: [pid] * len(wanted),
                               HOUR_INDEX: [int((h - origin) / HOUR) for h in wanted]})
+        events, patients = None, None
+        if "events" in model.needs:
+            events = self._events(served, pid, doses, check_ins, origin, given[0])
+        if "patients" in model.needs:
+            patients = pd.DataFrame({PARTICIPANT: [pid], "more_affected_side": [True],
+                                     "dbs": [bool(patient.dbs)]}, columns=list(PATIENT_COLUMNS))
         data = Dataset(model.spec, table, pd.DataFrame(index=table.index),
                        windows={pid: windows} if "windows" in model.needs else None,
+                       events=events, patients=patients,
                        history={pid: history} if history is not None else None)
         out = model.predict(data)
 
@@ -231,6 +263,23 @@ class Scorer:
         return ScoreResult(served.model_id, served.version, served.candidate, scores)
 
     # ---- pieces ----------------------------------------------------------------------------------
+
+    def _events(self, served: LoadedModel, pid: str, doses: Sequence[Dose], check_ins: Sequence[CheckIn],
+                origin: datetime, first_hour: datetime) -> pd.DataFrame:
+        """The doses (with LEDD) and check-ins as the model's events, from the first window read on (a dose
+        up to its marked span before it too: its mark reaches into the windows)."""
+        dose_rows, skipped = dose_events(doses, served.ledd, origin, pid) if served.ledd is not None \
+            else (dose_events([], None, origin, pid)[0], [])
+        for item in skipped:
+            logger.warning("%s: a dose of %r left out (%s); the hour is scored without it", pid, item["name"],
+                           item["reason"], extra={"event": "dose_left_out", "patient": pid, "reason": item["reason"]})
+        answers = check_in_events([(c.answered_at, c.kinesia, c.tremor) for c in check_ins], origin, pid)
+        first_s = (first_hour - origin).total_seconds()
+        span_s = float(served.model.params.get("dose_span_s") or 0)
+        parts = [frame for frame in (within(dose_rows, first_s, span_s), within(answers, first_s)) if len(frame)]
+        if not parts:
+            return dose_rows.iloc[:0]
+        return pd.concat(parts, ignore_index=True).sort_values("time_s", kind="stable").reset_index(drop=True)
 
     def _sums(self, model, pid, hours: List[HourWindows], turned, side) -> Dict[datetime, tuple]:
         """These hours' feature sums, featurised in one go, as {hour: (count, s1, s2)}."""

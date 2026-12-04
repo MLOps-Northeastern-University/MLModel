@@ -70,6 +70,10 @@ def test_the_release_holds_the_chosen_model_its_metrics_and_training_stats(cfg):
     reference = stats["prediction_reference"]
     assert reference["output"] == "p_off" and len(reference["counts"]) == 10 and len(reference["bands"]) == 11
     assert sum(reference["counts"]) == reference["hours"] > 0
+    # One per output the Backend checks for drift, as the fake family predicts them (P(OFF) the same one).
+    references = stats["prediction_references"]
+    assert references["p_off"] == reference and "p_dyskinetic" in references
+    assert all(sum(r["counts"]) == r["hours"] for r in references.values())
 
 
 def test_without_release_every_gate_runs_but_nothing_is_registered(cfg):

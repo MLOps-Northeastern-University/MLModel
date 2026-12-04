@@ -86,8 +86,10 @@ def test_best_takes_the_lowest_score_for_an_error():
     assert best(candidates, error)["name"] == "b"
 
 
-def test_a_family_the_engine_cant_serve_is_left_out_even_when_it_passes():
-    # The transformer needs events and patients, which the engine can't give it (registry.ENGINE_NEEDS).
+def test_a_family_the_engine_cant_serve_is_left_out_even_when_it_passes(monkeypatch):
+    # An engine that builds windows only (as before it built events and patients) can't serve the transformer.
+    from model_pipeline.models import registry
+    monkeypatch.setattr(registry, "ENGINE_NEEDS", ("windows",))
     transformer = {**candidate("transformer", 0.95), "family": "motor_causal_transformer"}
     logistic = {**candidate("logistic", 0.70), "family": "window_logistic"}
     no_family = candidate("no_family", 0.60)                      # kept: nothing says what it needs
@@ -98,14 +100,14 @@ def test_a_family_the_engine_cant_serve_is_left_out_even_when_it_passes():
         make_step()[0].run([transformer])
 
 
-def test_servable_is_what_the_engine_can_build():
+def test_the_engine_serves_every_family_now():
     from model_pipeline.models import registry
     from serving.loader import SUPPORTED_NEEDS
-    assert registry.ENGINE_NEEDS == ("windows",) and SUPPORTED_NEEDS == registry.ENGINE_NEEDS
-    assert registry.servable("window_logistic") and registry.servable("window_boosting")
-    assert not registry.servable("motor_causal_transformer")
-    assert all(registry.servable(f) == set(registry.family_class(f).needs).issubset({"windows"})
-               for f in registry.FAMILIES)
+    assert registry.ENGINE_NEEDS == ("windows", "events", "patients") and SUPPORTED_NEEDS == registry.ENGINE_NEEDS
+    assert all(registry.servable(f) for f in registry.FAMILIES)
+    transformer = {**candidate("transformer", 0.95), "family": "motor_causal_transformer"}
+    logistic = {**candidate("logistic", 0.7), "family": "window_logistic"}
+    assert make_step()[0].run([transformer, logistic])["name"] == "transformer"
 
 
 def test_a_candidate_without_the_score_is_skipped_not_a_crash():

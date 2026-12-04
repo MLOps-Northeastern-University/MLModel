@@ -253,6 +253,19 @@ back for it (`diary.held_back`), not on the fold it's scored on, which flattered
   check-ins are given): they enter through the frozen pretrained body, so the heads never learn to read them.
 - Logistic ranks first on these patients (0.20 vs 0.15). The 50-patient run decides.
 
+**Update (2026-12-03): the engine serves the transformer.** _Decided by Sam Selvaraj._ Before, the engine
+built only watch windows, so selection left the transformer out however it ranked. Now:
+
+- The Backend sends, for a model whose needs include events, the doses logged as taken (name and amount as
+  prescribed), the check-ins' scores and DBS (`app/scoring/engine_scores.score_context`).
+- The engine turns doses into LEDD with the same table training used (`Data_Pipeline/config/ledd.yaml`,
+  its new `mednova` names: the portal's medicine list and other spellings), which export ships in the bundle of a model that reads
+  events (`ledd.yaml`), so a version always converts with its own table (`serving/doses.py`). A drug the
+  table doesn't know is left out with a warning; the hour is still scored. DBS not set is scored as no; the
+  watch is on the more affected side, as the app has it worn.
+- The model gets the hours of past it scores with (`score_past_h`, 2 h) as windows too.
+- `registry.ENGINE_NEEDS` is windows, events and patients, so selection can pick the transformer.
+
 ### How OFF is defined and counted
 
 _Owner: Sam Selvaraj · Decided: 2026-11-10_
@@ -580,6 +593,19 @@ Every run also reports these, without gating:
 - agreement with check-ins.
 
 Drift can start a retrain, but only the gate changes what patients get.
+
+**Update (2026-12-04): the live checks cover dyskinesia and tremor too.** _Decided by Sam Selvaraj._ Before,
+both nightly checks looked at OFF only, so tremor or dyskinesia could get worse live with nothing showing it
+and nothing asking for a retrain. Now (Backend `app/scoring/drift.py`, `app/model_metrics.py`):
+
+- Output drift is checked for P(OFF), P(dyskinetic) and P(any tremor) (`psi_p_off`, `psi_p_dyskinetic`,
+  `psi_p_any_tremor`). Any of them over 0.25 for 3 nights in a row (each with 5+ patients) writes the drift
+  report that leads to a retrain. Export ships a training reference for each (`stats.json`
+  `prediction_references`); a release from before has P(OFF)'s only, so only that one is checked for it.
+- Agreement with check-ins adds the server model's state (OFF, ON, dyskinetic) and tremor level (none, slight,
+  severe) against the answers: balanced accuracy with the 3 × 3 table, dyskinesia recall and tremor recall.
+  Groups by DBS too, beside sex and age group.
+- Retraining has no fixed schedule: only drift, or a request in `retrain.yaml`, starts one.
 
 **Why:** OFF is what clinicians act on. Most real users don't have DBS, and only about 20 COPS patients don't, so non-DBS OFF is checked on its own.
 

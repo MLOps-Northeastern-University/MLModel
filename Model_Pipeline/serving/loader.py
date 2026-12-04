@@ -32,17 +32,20 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Tuple
 
 import numpy as np
+import yaml
 
 from model_pipeline.models import registry as model_registry
 from model_pipeline.models.motor_causal_transformer.harnet import WEIGHTS, default_device, feature_cache
 from model_pipeline.steps import reference, register
-from model_pipeline.steps.export import folder_sha256
+from model_pipeline.steps.export import LEDD_FILE, folder_sha256
 from model_pipeline.utils.logging_setup import get_logger
+from serving.doses import LeddTable
 from serving.settings import Settings
 
 logger = get_logger(__name__)
 
-# The inputs the engine can build today (serving/inputs.py). A model needing another is refused.
+# The inputs the engine can build: the watch's windows; doses and check-ins (events), which the Backend
+# sends with each request; the patient's DBS and watch side (patients). A model needing another is refused.
 # Kept with the model registry, so training's selection leaves out what the engine would refuse.
 SUPPORTED_NEEDS = model_registry.ENGINE_NEEDS
 SELF_TEST_PARTICIPANT = reference.PARTICIPANT_ID
@@ -69,6 +72,7 @@ class LoadedModel:
     manifest: dict          # the bundle's manifest.json
     stats: dict             # stats.json: the training data's statistics and the drift reference
     loaded_at: str
+    ledd: Optional[LeddTable] = None   # ledd.yaml, for a model that reads doses (serving/doses.py)
 
     @property
     def needs(self) -> Tuple[str, ...]:
@@ -167,10 +171,15 @@ def load_version(settings: Settings, version: int, supported: Iterable[str] = SU
         except reference.ReferenceMismatch as exc:
             raise BundleError(f"v{version} doesn't give the numbers it gave at export: {exc}") from exc
     stats_file = folder / "stats.json"
+    ledd = None
+    if "events" in model.needs:
+        if not (folder / LEDD_FILE).is_file():
+            raise BundleError(f"v{version} reads doses but has no {LEDD_FILE} to convert them with")
+        ledd = LeddTable.from_dict(yaml.safe_load((folder / LEDD_FILE).read_text(encoding="utf-8")))
     return LoadedModel(version=version, model_id=manifest.get("model_id") or f"{settings.family}-v{version}",
                        candidate=manifest.get("candidate", ""), model=model, manifest=manifest,
                        stats=json.loads(stats_file.read_text(encoding="utf-8")) if stats_file.is_file() else {},
-                       loaded_at=_now())
+                       loaded_at=_now(), ledd=ledd)
 
 
 # ---- serving it --------------------------------------------------------------------------------

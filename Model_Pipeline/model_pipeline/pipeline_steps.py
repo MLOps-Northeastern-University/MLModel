@@ -94,6 +94,36 @@ def training_stats(cfg, split, data=None):
 P_OFF_BANDS = 10
 
 
+def prediction_references(cfg, name):
+    """prediction_reference for each output the Backend checks for drift: P(OFF) and P(dyskinetic) if
+    awake (the state's classes) and P(any tremor) (1 - P(no tremor)). {output: reference}, leaving out
+    an output this candidate has no predictions for."""
+    out = {}
+    for output, label, classes in (("p_off", "state_now", list(STATE_GROUPS["off"])),
+                                   ("p_dyskinetic", "state_now", list(STATE_GROUPS["dyskinetic"])),
+                                   ("p_any_tremor", "tremor_now", [1, 2])):
+        reference = output_reference(cfg, name, output, label, classes)
+        if reference is not None:
+            out[output] = reference
+    return out
+
+
+def output_reference(cfg, name, output, label, class_indices):
+    """How often the candidate gave each band of one output (the sum of some classes' probabilities) on
+    its out-of-fold development hours with a worn window. Counts of hours only. None without predictions."""
+    table = read_predictions(artifacts(cfg) / "predictions", [label]).get(label)
+    if table is None:
+        return None
+    rows = table[(table["model"] == name) & (table["fold"] != "test") & table["worn"]]
+    if rows.empty:
+        return None
+    classes = list(get_target(label.rsplit("_", 1)[0] if label.endswith("_now") else label).classes)
+    values = rows[[classes[i] for i in class_indices]].sum(axis=1).to_numpy()
+    counts, edges = np.histogram(values, bins=P_OFF_BANDS, range=(0.0, 1.0))
+    return {"output": output, "label": label, "hours": int(len(values)),
+            "bands": [round(float(e), 2) for e in edges], "counts": [int(c) for c in counts]}
+
+
 def prediction_reference(cfg, name):
     """How often the candidate said each P(OFF) band on its out-of-fold development hours with a worn
     window: what the Backend's drift check compares the live hours with (prediction drift, PSI).
@@ -173,6 +203,9 @@ def export(cfg, tracker, data=None, split=None):
     stats = training_stats(cfg, split or read_split(cfg), data)
     # The Backend's drift check compares live P(OFF) with this (stats.json in the bundle).
     stats["prediction_reference"] = prediction_reference(cfg, chosen["name"])
+    # And one per output the drift check watches (P(OFF), P(dyskinetic), P(any tremor)): any of them
+    # drifting asks for a retrain (Backend app/scoring/drift.py).
+    stats["prediction_references"] = prediction_references(cfg, chosen["name"])
     # The engine checks it gives these same numbers before serving the release (steps/reference.py). The saved
     # model is loaded as the engine will load it, not taken from train's memory, so the check covers save/load.
     # A model the engine can't serve (it needs more than windows) gets none: the engine refuses it anyway.

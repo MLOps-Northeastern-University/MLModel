@@ -32,7 +32,7 @@ from typing import Dict, Optional
 import numpy as np
 import pandas as pd
 
-from model_pipeline.core.data import Dataset, Windows
+from model_pipeline.core.data import EVENT_COLUMNS, Dataset, Windows
 from model_pipeline.core.errors import PipelineError
 from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT
 
@@ -40,7 +40,7 @@ FILE = "reference.json"
 # The made-up patient the reference (and the engine's self-test) scores. Never a real patient's id.
 PARTICIPANT_ID = "engine-self-test"
 # The inputs reference_input can build: only windows, as the engine (serving/loader.SUPPORTED_NEEDS).
-NEEDS = ("windows",)
+NEEDS = ("windows", "events", "patients")
 SEED, WINDOWS, EVERY_S, SCALE = 0, 30, 120.0, 0.01
 DEFAULT_ATOL = 1e-3
 
@@ -56,7 +56,11 @@ def reference_input(spec) -> Dataset:
     time_s = np.arange(0, WINDOWS * EVERY_S, EVERY_S)
     signal = (rng.normal(size=(len(time_s), spec.axes, spec.samples)) * SCALE).astype(np.float32)
     windows = {PARTICIPANT_ID: Windows(time_s, np.ones(len(time_s), bool), signal)}
-    return Dataset(spec, hours, pd.DataFrame(index=hours.index), windows=windows)
+    # No doses or check-ins, and a patient with the watch on the more affected side and no DBS: a model
+    # that reads neither ignores them, so its outputs are as before.
+    events = pd.DataFrame(columns=list(EVENT_COLUMNS))
+    patients = pd.DataFrame({PARTICIPANT: [PARTICIPANT_ID], "more_affected_side": [True], "dbs": [False]})
+    return Dataset(spec, hours, pd.DataFrame(index=hours.index), windows=windows, events=events, patients=patients)
 
 
 def outputs(model) -> Dict[str, list]:

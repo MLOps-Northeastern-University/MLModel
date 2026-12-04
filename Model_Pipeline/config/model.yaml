@@ -35,6 +35,9 @@ paths:
   # 10-s windows: <participant>/signal.npy, time_s.npy, worn.npy, and manifest.json.
   windows_folder: ../Data_Pipeline/data/processed/windows
   events_csv: ../Data_Pipeline/data/processed/events.csv
+  # The LEDD table the dose events were made with. Export ships it in the bundle of a model that
+  # reads events, so the engine converts the app's doses with the same table (serving/doses.py).
+  ledd_table: ../Data_Pipeline/config/ledd.yaml
   patients_csv: ../Data_Pipeline/data/processed/patients.csv
   # The patient split: the fixed test patients and the folds (model_pipeline/data/folds.py). It names
   # patients, so it's kept with the data (git-ignored there) and versioned by DVC, never in Git.

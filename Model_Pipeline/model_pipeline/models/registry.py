@@ -50,7 +50,7 @@ CANDIDATE_KEYS = {"name", "family", "params", "targets", "horizons"}
 
 # What the inference engine (serving/) can give a model: a family that needs more (events, patients)
 # can be trained and compared, but not released, so selection leaves it out (steps/select.py).
-ENGINE_NEEDS = ("windows",)
+ENGINE_NEEDS = ("windows", "events", "patients")
 
 
 def servable(family: str) -> bool:

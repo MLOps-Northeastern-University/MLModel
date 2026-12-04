@@ -172,3 +172,76 @@ names:
     entacapone: entacapone
     opicapone: opicapone
     istradefylline: istradefylline
+  # The care portal's prescriptions, read by the inference engine (MLModel/Model_Pipeline/serving/doses.py),
+  # which ships this table with each model. First the names the portal's medicine list saves
+  # (Careportal src/features/patients/model/parkinsonsMedicines.ts), then brands and other spellings a
+  # doctor may type under Other. A name not listed means the dose is left out (with a warning), never
+  # guessed. The clinic is in the US, so US labels: pramipexole as the salt.
+  mednova:
+    carbidopa/levodopa er: levodopa_er_capsule      # the portal's "ER capsules (Rytary)"
+    pramipexole er: pramipexole_salt                # Mirapex ER: the same row as immediate-release
+    ropinirole er: ropinirole                       # Requip XL: Table 1 has one ropinirole row
+    amantadine er: amantadine_er                    # the portal lists Gocovri and Osmolex ER together; Gocovri's row (x 1.25)
+    levodopa: levodopa_ir
+    levodopa/carbidopa: levodopa_ir
+    carbidopa/levodopa: levodopa_ir
+    levodopa/benserazide: levodopa_ir
+    benserazide/levodopa: levodopa_ir
+    levodopa/benserazide cr: levodopa_cr            # Madopar CR / HBS written by its ingredients
+    co-careldopa: levodopa_ir                       # UK name of levodopa/carbidopa
+    co-beneldopa: levodopa_ir                       # UK name of levodopa/benserazide
+    sinemet: levodopa_ir
+    madopar: levodopa_ir
+    dhivy: levodopa_ir                              # carbidopa/levodopa immediate-release tablets
+    sinemet cr: levodopa_cr
+    carbidopa/levodopa cr: levodopa_cr
+    levodopa/carbidopa cr: levodopa_cr
+    levodopa cr: levodopa_cr
+    madopar hbs: levodopa_cr
+    madopar cr: levodopa_cr
+    rytary: levodopa_er_capsule
+    crexont: levodopa_er_capsule                    # extended-release capsules, as Rytary
+    inbrija: levodopa_inhaled
+    duodopa: levodopa_intestinal_gel
+    duopa: levodopa_intestinal_gel
+    vyalev: foslevodopa_foscarbidopa
+    stalevo: levodopa_carbidopa_entacapone
+    levodopa/carbidopa/entacapone: levodopa_carbidopa_entacapone
+    carbidopa/levodopa/entacapone: levodopa_carbidopa_entacapone
+    entacapone: entacapone
+    comtan: entacapone
+    tolcapone: tolcapone
+    tasmar: tolcapone
+    opicapone: opicapone
+    ongentys: opicapone
+    selegiline: selegiline_oral
+    eldepryl: selegiline_oral
+    zelapar: selegiline_sublingual
+    rasagiline: rasagiline
+    azilect: rasagiline
+    safinamide: safinamide
+    xadago: safinamide
+    pramipexole: pramipexole_salt
+    mirapex: pramipexole_salt
+    mirapex er: pramipexole_salt
+    ropinirole: ropinirole
+    requip: ropinirole
+    requip xl: ropinirole
+    rotigotine: rotigotine
+    neupro: rotigotine
+    apomorphine: apomorphine_subcutaneous
+    apokyn: apomorphine_subcutaneous
+    kynmobi: apomorphine_sublingual
+    bromocriptine: bromocriptine
+    cabergoline: cabergoline
+    piribedil: piribedil
+    amantadine: amantadine
+    symmetrel: amantadine
+    gocovri: amantadine_er
+    osmolex er: amantadine_ir_er
+    istradefylline: istradefylline
+    nourianz: istradefylline
+    zonisamide: zonisamide
+    trihexyphenidyl: trihexyphenidyl
+    benztropine: benztropine
+    cogentin: benztropine

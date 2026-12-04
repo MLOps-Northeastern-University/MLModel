@@ -38,6 +38,9 @@ from model_pipeline.utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
+# The LEDD table in the bundle of a model that reads dose events (serving/doses.py reads it).
+LEDD_FILE = "ledd.yaml"
+
 
 def sha256_of(path):
     """The file's SHA-256, as hex."""
@@ -115,6 +118,7 @@ class ExportModel:
     def __init__(self, cfg, tracker):
         self.export_cfg = cfg["export"]
         self.device_cfg = cfg["export"]["device"]
+        self.ledd_table = cfg["resolved_paths"].get("ledd_table")
         artifacts = Path(cfg["resolved_paths"]["artifacts_dir"])
         self.bundle_dir = artifacts / "bundle"
         self.bias_report = artifacts / "bias" / "bias.json"
@@ -138,6 +142,7 @@ class ExportModel:
             manifest = build_manifest(self.export_cfg, candidate, model_dir)
             write_bundle(self.bundle_dir, model_dir, manifest, candidate["metrics"], training_stats,
                          self.bias_report, reference_cases)
+            self._ship_ledd_table(model_dir)
             if self.device_cfg["enabled"]:
                 self._export_device(model_dir, manifest)
             self.tracker.set_tags({"exported_model": candidate["name"], "model_sha256": manifest["model_sha256"],
@@ -146,6 +151,18 @@ class ExportModel:
             logger.info("Bundle for %s written to %s (device: %s)", candidate["name"], self.bundle_dir,
                         self.device_cfg["enabled"])
             return self.bundle_dir
+
+    def _ship_ledd_table(self, model_dir):
+        """A model that reads events gets the LEDD table its doses were made with (bundle/ledd.yaml), so
+        the engine converts the app's doses the same way (serving/doses.py). The model folder's SHA-256
+        is unchanged: the table sits beside it."""
+        needs = json.loads((Path(model_dir) / "manifest.json").read_text(encoding="utf-8")).get("needs", [])
+        if "events" not in needs:
+            return
+        if not self.ledd_table or not Path(self.ledd_table).is_file():
+            raise ExportError(f"the model reads doses, but the LEDD table isn't at {self.ledd_table} "
+                              "(paths.ledd_table)")
+        shutil.copy2(self.ledd_table, self.bundle_dir / LEDD_FILE)
 
     def _export_device(self, model_dir, manifest):
         """Optional: the phone file in device/. Fails the run, so a broken phone export is never shipped."""
