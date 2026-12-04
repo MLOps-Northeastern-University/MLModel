@@ -29,7 +29,7 @@ from model_pipeline.utils.config import PROJECT_ROOT, load_config
 
 RETRAIN_FILE = PROJECT_ROOT / "config" / "retrain.yaml"
 KEYS = {"request", "reason", "candidates", "tune", "compute", "machine_type", "zone"}
-# gpu: a T4, else an L4, wherever GCP has one free; t4 or l4: that GPU only; cpu: an e2.
+# gpu: an L4, else a T4, wherever GCP has one free; t4 or l4: that GPU only; cpu: an e2.
 COMPUTE = ("gpu", "cpu", "t4", "l4")
 
 

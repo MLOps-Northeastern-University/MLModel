@@ -6,14 +6,15 @@
 # checked on every PR (python -m model_pipeline.retrain_request check), so a typo fails the PR, not the merge.
 
 # Bump to train. 1 was v1, the first full run on the real data (2026-11-15), released by hand.
-request: 1
+# 2: all three tuned on the rank score (2026-12-04).
+request: 2
 # Why this run: tagged on its MLflow run.
-reason: "v1: the first full run on the real data"
+reason: "v2: all three tuned on the rank score (OFF, dyskinetic, tremor AUC per patient plus balanced accuracy), the 3-class state, raw tremor features, the transformer with doses and check-ins"
 # The candidates to train, names from models.candidates in model.yaml. Empty: all of them.
 candidates: []
 # Tune their settings again before training (slow). false reuses the last tuned settings.
-tune: false
-# The machine it trains on: gpu (a T4, else an L4, wherever GCP has one free), cpu (n1, no GPU), or
+tune: true
+# The machine it trains on: gpu (an L4, else a T4, wherever GCP has one free), cpu (n1, no GPU), or
 # t4 or l4 for that GPU only. cpu is enough for logistic regression; the transformer needs a GPU.
 compute: gpu
 # Optional: a machine type and zone to use instead of trying them in turn (n1-standard-16,
