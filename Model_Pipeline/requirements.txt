@@ -16,6 +16,10 @@ requests==2.33.0
 # The same version as the hosted server (mlflow/Dockerfile) and the local one
 # (docker-compose.yaml), so client and server agree. Change all three together.
 mlflow==3.17.2
+# MLflow's OpenTelemetry, held below 1.46: 1.46.0 changed get_logger, and FastAPI 0.143's telemetry
+# (the engine's tests) then fails on every request.
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
 optuna==4.9.0
 matplotlib==3.11.2
 # CI and Docker install the CPU build first (see their files); a GPU machine uses a CUDA build.
