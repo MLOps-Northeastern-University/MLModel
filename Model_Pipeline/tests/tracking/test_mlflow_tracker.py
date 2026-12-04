@@ -60,6 +60,27 @@ def test_artifacts_file_and_folder(tracker, tmp_path):
     assert [a.path for a in tracker.client.list_artifacts(run_id, "plots")] == ["plots/roc.txt"]
 
 
+def test_a_file_over_the_upload_limit_is_left_out_and_named(tracker, tmp_path, monkeypatch):
+    import model_pipeline.tracking.mlflow_tracker as mt
+    monkeypatch.setattr(mt, "MAX_UPLOAD_BYTES", 10)
+    model = tmp_path / "model"
+    (model / "weights").mkdir(parents=True)
+    (model / "params.json").write_text("{}")
+    (model / "weights" / "classifiers").write_text("x" * 100)
+    (model / "weights" / "scaler").write_text("small")
+    big = tmp_path / "big.bin"
+    big.write_text("y" * 100)
+    with tracker.run("final") as run_id:
+        tracker.log_artifact(model, folder="model/boosting")
+        tracker.log_artifact(big)
+    listed = {a.path for a in tracker.client.list_artifacts(run_id, "model/boosting")}
+    assert listed == {"model/boosting/params.json", "model/boosting/weights"}
+    assert [a.path for a in tracker.client.list_artifacts(run_id, "model/boosting/weights")] ==         ["model/boosting/weights/scaler"]
+    assert "big.bin" not in {a.path for a in tracker.client.list_artifacts(run_id)}
+    tag = get_run(tracker, run_id).data.tags["skipped_artifacts"]
+    assert "model/boosting/weights/classifiers" in tag and "big.bin" in tag
+
+
 def test_reuses_an_existing_experiment(tracker):
     again = MlflowTracker(tracker.client.tracking_uri, "test-experiment")
     assert again.experiment_id == tracker.experiment_id

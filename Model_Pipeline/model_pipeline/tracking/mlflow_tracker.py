@@ -37,6 +37,12 @@ from model_pipeline.utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
+# The team's MLflow runs on Cloud Run, which refuses a request over 32 MiB (HTTP 413), and an artifact
+# goes up in one request. A bigger file (a tuned boosting model) is left out of MLflow with a warning
+# and named in the run's skipped_artifacts tag: the model itself is kept with the run's outputs and
+# exported to the registry from there, never read back from MLflow.
+MAX_UPLOAD_BYTES = 30 * 1024 * 1024
+
 # A Google ID token lasts an hour: a new one is fetched well before it runs out.
 TOKEN_REFRESH_S = 45 * 60
 
@@ -112,10 +118,32 @@ class MlflowTracker(Tracker):
 
     def _log_artifact(self, run_id, path, folder):
         self._keep_token_fresh()
-        if path.is_dir():
-            self.client.log_artifacts(run_id, str(path), folder)
-        else:
-            self.client.log_artifact(run_id, str(path), folder)
+        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        too_big = [p for p in files if p.stat().st_size > MAX_UPLOAD_BYTES]
+        if not too_big:
+            if path.is_dir():
+                self.client.log_artifacts(run_id, str(path), folder)
+            else:
+                self.client.log_artifact(run_id, str(path), folder)
+            return
+        for file in files:
+            if file in too_big:
+                continue
+            sub = file.parent.relative_to(path).as_posix() if path.is_dir() else "."
+            dest = "/".join(part for part in (folder, sub) if part and part != ".") or None
+            self.client.log_artifact(run_id, str(file), dest)
+        skipped = []
+        for file in too_big:
+            name = file.relative_to(path).as_posix() if path.is_dir() else file.name
+            name = f"{folder}/{name}" if folder else name
+            size_mb = file.stat().st_size / 1024 / 1024
+            skipped.append(f"{name} ({size_mb:.0f} MB)")
+            logger.warning("not uploaded to MLflow, over its %d MB limit: %s (%.0f MB); it stays with the run's outputs",
+                           MAX_UPLOAD_BYTES // (1024 * 1024), name, size_mb,
+                           extra={"event": "artifact_too_large", "artifact": name, "bytes": file.stat().st_size})
+        run = self.client.get_run(run_id)
+        earlier = run.data.tags.get("skipped_artifacts")
+        self.client.set_tag(run_id, "skipped_artifacts", "; ".join(([earlier] if earlier else []) + skipped))
 
     def _set_tags(self, run_id, tags):
         self._keep_token_fresh()
