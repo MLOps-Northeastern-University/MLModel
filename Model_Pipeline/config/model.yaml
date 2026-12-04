@@ -85,9 +85,10 @@ models:
     - name: window_logistic
       family: window_logistic
       params: {windows_per_hour: 10, baseline: {mode: rolling}, raw_targets: [tremor]}
+    # Boosting's tremor reads the raw features too, as logistic's (not tested on boosting itself).
     - name: window_boosting
       family: window_boosting
-      params: {windows_per_hour: 10, baseline: {mode: rolling}}
+      params: {windows_per_hour: 10, baseline: {mode: rolling}, raw_targets: [tremor]}
     # The window model (MODEL.md, Architecture and Training). Its settings are the defaults in
     # model_pipeline/models/motor_causal_transformer/model.py; a block set here is merged into them.
     # The diary step runs up to 30 epochs and stops after 6 without a better ranking score
