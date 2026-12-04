@@ -4,12 +4,12 @@
 #
 #   airflow/vm/create_vm.sh <vm name> <compute> <metadata folder> [machine type] [zone]
 #
-# compute: gpu  a T4, else an L4 (the default)
+# compute: gpu  an L4, else a T4 (the default): the L4 trains the transformer about twice as fast
 #          t4   a T4 only: an n1 machine with the GPU attached (n1-standard-8)
 #          l4   an L4 only: a g2 machine, which comes with one (g2-standard-8)
 #          cpu  no GPU: an n1 machine (n1-standard-8). Not e2: GCP refuses an e2 VM with the
 #               TERMINATE maintenance policy below unless it's preemptible.
-# machine type: another one of that kind (n1-standard-16 for a T4 or for cpu).
+# machine type: another one of that kind (n1-standard-16 for a T4 or for cpu; with gpu, for its T4).
 # zone: only that zone. Otherwise every zone GCP offers the machine in, in the regions the network
 # has subnets in (infra/compute/), us-central1 first: the data bucket is there.
 #
@@ -52,7 +52,7 @@ zones_for() {
 
 # Each kind of machine to try, in order: "<machine type> <accelerator type or empty>".
 case "$COMPUTE" in
-  gpu) TRIES=("${MACHINE_TYPE:-n1-standard-8} nvidia-tesla-t4" "g2-standard-8 nvidia-l4") ;;
+  gpu) TRIES=("g2-standard-8 nvidia-l4" "${MACHINE_TYPE:-n1-standard-8} nvidia-tesla-t4") ;;
   t4)  TRIES=("${MACHINE_TYPE:-n1-standard-8} nvidia-tesla-t4") ;;
   l4)  TRIES=("${MACHINE_TYPE:-g2-standard-8} nvidia-l4") ;;
   cpu) TRIES=("${MACHINE_TYPE:-n1-standard-8} ") ;;

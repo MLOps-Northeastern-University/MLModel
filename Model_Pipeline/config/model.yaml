@@ -151,17 +151,18 @@ tune:
   # selection.metric (so tuning maximises what selection chooses by). A candidate not listed
   # here isn't tuned. Settings are dotted names into the candidate's params.
   # Every family is tuned, so the comparison is fair. Trials are few for the number of settings
-  # (time on the VM): about 3 min a trial for logistic, a few more for boosting, about 12 for the
-  # transformer, whose trials reuse each fold's pretraining (only the diary step changes).
+  # (time on the VM): a trial is a full cross-validation, about 13 min for logistic or boosting on the
+  # VM, and for the transformer reuses each fold's pretraining (only the diary step changes). 2 each
+  # keeps a tuned run of all three to a few hours on an L4.
   seed: 42
   candidates:
     window_logistic:
-      trials: 10
+      trials: 2
       space:
         c: {type: float, low: 1.0e-4, high: 1.0, log: true}
         class_weight_power: {type: float, low: 0.0, high: 1.0}
     window_boosting:
-      trials: 10
+      trials: 2
       space:
         learning_rate: {type: float, low: 0.01, high: 0.3, log: true}
         leaves: {type: int, low: 7, high: 63}
@@ -170,7 +171,7 @@ tune:
         class_weight_power: {type: float, low: 0.0, high: 1.0}
     # The diary step's settings only, so every trial reuses the pretraining (pretrained_cache.py).
     motor_causal_transformer:
-      trials: 3
+      trials: 2
       space:
         diary.lr: {type: float, low: 1.0e-4, high: 3.0e-3, log: true}
         diary.weight_decay: {type: float, low: 0.01, high: 0.3, log: true}
@@ -263,9 +264,10 @@ explain:
   # on: what the model relies on) or test (only once the test patients have been scored).
   patients: development
   # At most this many patients, picked with the seed, to keep the cost down; null for all.
-  max_participants: 4
+  max_participants: 2
   # Each left-out group is replaced this many times with a different shuffle, and averaged.
-  repeats: 2
+  # 2 patients once each: about 10 min instead of 40 on the VM.
+  repeats: 1
   seed: 0
   # The candidates to explain; empty means all. This run: the transformer and logistic (time).
   candidates: [motor_causal_transformer, window_logistic]

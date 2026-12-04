@@ -13,7 +13,7 @@ name: Model
 #   settings   what to run, from retrain.yaml or the inputs
 #   images     the Airflow, data and model images, built and pushed to Artifact Registry only when
 #              their folder changed (each is tagged with its folder's git tree hash)
-#   train      makes the VM (airflow/vm/create_vm.sh: a T4, else an L4, else whatever compute says,
+#   train      makes the VM (airflow/vm/create_vm.sh: an L4, else a T4, else whatever compute says,
 #              in the first zone GCP has one free), waits for its result in GCS, and deletes it
 #   deploy     deploy.yml: the engine serves the released version and passes its smoke test, or the
 #              version before goes back
@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       compute:
-        description: "gpu: a T4, else an L4. t4 or l4: that GPU only. cpu: an n1 machine, no GPU"
+        description: "gpu: an L4, else a T4. t4 or l4: that GPU only. cpu: an n1 machine, no GPU"
         type: choice
         options: [gpu, cpu, t4, l4]
         default: gpu

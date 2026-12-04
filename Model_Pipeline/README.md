@@ -188,7 +188,7 @@ request: 2                                  # was 1: bumped, so this merge train
 reason: "transformer: deeper encoder"
 candidates: [motor_causal_transformer]      # empty: all of them
 tune: true
-compute: gpu                                # gpu (T4, else L4), t4, l4, or cpu (n1, no GPU)
+compute: gpu                                # gpu (L4, else T4), t4, l4, or cpu (n1, no GPU)
 machine_type: ""                            # optional: n1-standard-16
 zone: ""                                    # optional: us-central1-b
 ```
