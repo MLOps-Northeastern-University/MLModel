@@ -1,18 +1,18 @@
-"""The scores every step reports per label, each pooled over all hours and within patients.
+"""The scores every step reports per label, each pooled over all hours and per patient.
 
 Owner: P2, with P1 (whose evaluate step reports them).
 
-Pooled and within answer different questions, so both are reported:
+Pooled and per patient answer different questions, so both are reported:
 
     pooled   every hour of every patient in one pile. It also rewards telling patients apart, so a
              model can score well by learning who is usually OFF.
-    within   each patient's own score, from their hours only, averaged over the patients (for the
+    per patient   each patient's own score, from their hours only, averaged over the patients (for the
              AUCs, accuracy, F1 and correlation, those with at least two different answers; the
-             error, score_mae_within, uses every patient). Only how well the model follows one patient through the
+             error, score_mae_per_patient, uses every patient). Only how well the model follows one patient through the
              day, which is what the dashboard shows (MODEL.md, "How OFF is defined and counted").
 
-A metric name ends in _within for the within version; without it, it's pooled. Names follow the
-tracker's scheme, {split}/{label}/{metric}, such as cv/state_now/off_auc_within.
+A metric name ends in _per_patient for the per-patient version; without it, it's pooled. Names follow the
+tracker's scheme, {split}/{label}/{metric}, such as cv/state_now/off_auc_per_patient.
 
 The broad questions, each a sum of class probabilities (core/targets.py), scored by ROC AUC:
 
@@ -20,8 +20,8 @@ The broad questions, each a sum of class probabilities (core/targets.py), scored
     state    off, on, dyskinetic     P(-3..-1), P(0), P(+1..+3), each given awake
     tremor   any_tremor              P(1) + P(2)
 
-    <question>_auc, <question>_auc_within, and for the state's OFF also off_auc_no_dbs (pooled,
-    patients without DBS only: there are too few of them for a within average)
+    <question>_auc, <question>_auc_per_patient, and for the state's OFF also off_auc_no_dbs (pooled,
+    patients without DBS only: there are too few of them for a per-patient average)
 
 The full classes, from the most likely class per hour:
 
@@ -53,7 +53,7 @@ from model_pipeline.core.targets import ASLEEP, STATE_GROUPS, get_target, parse_
 
 # Scores where lower is better (an error); every other score is better higher. Tuning, selection and
 # the release gate all rank by this, so a metric is never maximised by mistake.
-LOWER_IS_BETTER = ("score_mae", "score_mae_within")
+LOWER_IS_BETTER = ("score_mae", "score_mae_per_patient")
 
 
 def higher_is_better(name: str) -> bool:
@@ -137,7 +137,7 @@ def macro_f1(y, predicted, n_classes) -> float:
     return float(f1[used].mean())
 
 
-def within(groups, function, *arrays, min_classes=None) -> float:
+def per_patient(groups, function, *arrays, min_classes=None) -> float:
     """function(*arrays) for each group (patient) on its own rows, averaged, ignoring NaN.
 
     min_classes: skip groups whose first array has fewer different values (e.g. 2 for an AUC).
@@ -154,9 +154,9 @@ def within(groups, function, *arrays, min_classes=None) -> float:
     return float(np.mean(values)) if values else math.nan
 
 
-def auc_within(groups, y, score) -> float:
+def auc_per_patient(groups, y, score) -> float:
     """The mean of each patient's own AUC, over the patients with both answers; NaN if none has."""
-    return within(groups, auc, np.asarray(y, dtype=bool), score, min_classes=2)
+    return per_patient(groups, auc, np.asarray(y, dtype=bool), score, min_classes=2)
 
 
 # ---- every score of one label -------------------------------------------------------------------
@@ -198,16 +198,16 @@ def label_scores(label: str, y, probs, participants, no_dbs: Optional[np.ndarray
         yes = np.isin(y, classes)
         score = probs[:, list(classes)].sum(axis=1)
         out[f"{question}_auc"] = auc(yes, score)
-        out[f"{question}_auc_within"] = auc_within(participants, yes, score)
+        out[f"{question}_auc_per_patient"] = auc_per_patient(participants, yes, score)
         if question == "off" and no_dbs is not None:
             keep = np.asarray(no_dbs, dtype=bool)[known]
             out["off_auc_no_dbs"] = auc(yes[keep], score[keep])
 
     out["balanced_accuracy"] = balanced_accuracy(y, predicted, k)
-    out["balanced_accuracy_within"] = within(participants, lambda a, b: balanced_accuracy(a, b, k), y, predicted,
-                                             min_classes=2)
+    out["balanced_accuracy_per_patient"] = per_patient(participants, lambda a, b: balanced_accuracy(a, b, k),
+                                                       y, predicted, min_classes=2)
     out["macro_f1"] = macro_f1(y, predicted, k)
-    out["macro_f1_within"] = within(participants, lambda a, b: macro_f1(a, b, k), y, predicted, min_classes=2)
+    out["macro_f1_per_patient"] = per_patient(participants, lambda a, b: macro_f1(a, b, k), y, predicted, min_classes=2)
     m = confusion(y, predicted, k)
     for i, name in enumerate(target.classes):
         answered, guessed = m[i].sum(), m[:, i].sum()
@@ -218,9 +218,9 @@ def label_scores(label: str, y, probs, participants, no_dbs: Optional[np.ndarray
         values = np.asarray(target.scores, dtype=float)
         true_score, expected = values[y], probs @ values
         out["score_spearman"] = spearman(true_score, expected)
-        out["score_spearman_within"] = within(participants, spearman, true_score, expected, min_classes=2)
+        out["score_spearman_per_patient"] = per_patient(participants, spearman, true_score, expected, min_classes=2)
         out["score_mae"] = mae(true_score, expected)
-        out["score_mae_within"] = within(participants, mae, true_score, expected)
+        out["score_mae_per_patient"] = per_patient(participants, mae, true_score, expected)
     return out
 
 
@@ -235,6 +235,60 @@ def mean_scores(per_part: Mapping[str, Mapping[str, Dict[str, float]]]) -> Dict[
             values = [part[label][m] for part in per_part.values() if label in part and m in part[label]]
             finite = [v for v in values if not math.isnan(v)]
             out[label][m] = float(np.mean(finite)) if finite else math.nan
+    return out
+
+
+# ---- the one score that ranks models ------------------------------------------------------------
+
+# The ranking score: what tuning maximises, select picks by, and the transformer keeps its epoch by
+# (MODEL.md, Decisions: "How models are ranked"). Each part is measured above its own chance (0 at
+# chance, 1 perfect), so an AUC (chance 0.5) and a balanced accuracy (chance 1 / classes) count the same:
+#     state_score    OFF and dyskinetic AUC per patient, and the state's balanced accuracy
+#     tremor_score   any-tremor AUC per patient, and the tremor's balanced accuracy
+#     rank_score     the mean of the two, so state and tremor count the same
+# The AUCs say the chances rise and fall with the patient's answers; the balanced accuracy says the
+# top pick is right for every class (a model that always says ON scores 0 on it). A missing part makes
+# its score NaN, so a model can't rank higher by leaving one out.
+OVERALL = "overall"
+RANK_SCORE = f"cv/{OVERALL}/rank_score"
+RANK_PARTS = {
+    "state_score": (("state_now", "off_auc_per_patient"), ("state_now", "dyskinetic_auc_per_patient"),
+                    ("state_now", "balanced_accuracy")),
+    "tremor_score": (("tremor_now", "any_tremor_auc_per_patient"), ("tremor_now", "balanced_accuracy")),
+}
+
+
+def above_chance(value: float, chance: float) -> float:
+    """value rescaled so chance is 0 and perfect is 1 (below chance is negative)."""
+    return (value - chance) / (1.0 - chance)
+
+
+def _chance(label: str, metric: str) -> float:
+    if metric.startswith("balanced_accuracy"):
+        return 1.0 / len(get_target(parse_label(label)[0]).classes)
+    return 0.5
+
+
+def rank_scores(scores: Mapping[str, Mapping[str, float]], every_part: bool = True) -> Dict[str, float]:
+    """{state_score, tremor_score, rank_score} from one split's {label: {metric: value}} (see RANK_PARTS).
+
+    every_part: True (ranking models) makes a score NaN when one of its parts is; False (the transformer
+    choosing its epoch on a few held-back patients, where none may have both dyskinetic and other hours)
+    averages the parts there are. Empty when the scores have neither the state nor the tremor ("now").
+    """
+    if not any(label in scores for parts in RANK_PARTS.values() for label, _ in parts):
+        return {}
+    out = {}
+    for name, parts in RANK_PARTS.items():
+        lifted = [above_chance(scores.get(label, {}).get(metric, math.nan), _chance(label, metric))
+                  for label, metric in parts]
+        finite = [v for v in lifted if math.isfinite(v)]
+        whole = len(finite) == len(lifted) if every_part else bool(finite)
+        out[name] = float(np.mean(finite)) if whole else math.nan
+    values = list(out.values())
+    if not every_part:
+        values = [v for v in values if math.isfinite(v)] or [math.nan]
+    out["rank_score"] = float(np.mean(values))
     return out
 
 
@@ -254,5 +308,6 @@ def _average_ranks(x):
     return ((ends - counts + 1 + ends) / 2.0)[inverse]
 
 
-__all__ = ["LOWER_IS_BETTER", "QUESTIONS", "auc", "auc_within", "balanced_accuracy", "confusion", "higher_is_better",
-           "label_scores", "macro_f1", "mae", "mean_scores", "spearman", "within"]
+__all__ = ["LOWER_IS_BETTER", "OVERALL", "QUESTIONS", "RANK_PARTS", "RANK_SCORE", "above_chance", "auc",
+           "auc_per_patient", "balanced_accuracy", "confusion", "higher_is_better",
+           "label_scores", "macro_f1", "mae", "mean_scores", "per_patient", "rank_scores", "spearman"]

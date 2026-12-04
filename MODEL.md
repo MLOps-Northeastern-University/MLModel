@@ -210,6 +210,49 @@ kinesia scores. Sleep and tremor are unchanged, and so are both horizons.
 levels are few and noisy per patient, and splitting OFF into three classes spread the few OFF hours
 thin. Three classes say what the timeline shows. What's lost: the model can't tell slight from severe OFF.
 
+### How models are ranked
+
+_Owner: Sam Selvaraj · Decided: 2026-12-03_
+
+**Decision:** One score ranks the models: tuning maximises it, selection picks by it, and the transformer
+keeps its epoch by it (`cv/overall/rank_score`, `core/metrics.rank_scores`). It's the mean of two parts, so
+state and tremor count the same:
+
+- **state score:** OFF AUC per patient, dyskinetic AUC per patient, and the state's balanced accuracy;
+- **tremor score:** any-tremor AUC per patient, and the tremor's balanced accuracy.
+
+Each part is measured above its own chance (0 at chance, 1 perfect), as an AUC's chance is 0.5 and a
+balanced accuracy's is 1 / classes. The release gate needs the ranking score to improve on the live model;
+the validation gate has no fixed floors, so no floor can keep a better model out. One model serves every
+output: picking a different model for state and tremor would need the engine to load two.
+
+The metrics' "_within" is now "_per_patient" (each patient's own score, averaged over patients).
+
+**Why:** v1 was tuned and picked by OFF AUC per patient alone. An AUC only asks whether the chances rise
+and fall with the answers, never whether the top pick is right, so tuning turned the class weighting
+almost off (0.16) at no cost to it: v1's top pick is ON in 99.9% of hours and no tremor in 99.9%, and its
+state balanced accuracy is chance (0.14 of 7 classes). The balanced accuracy makes the top pick count. The AUCs stay because the timeline shows chances, and they're steadier than an accuracy
+with 50 patients. Per patient, so a model can't rank high by telling patients apart instead of following one.
+
+**Also (the transformer):** it keeps its epoch by the ranking score on 20% of its training patients held
+back for it (`diary.held_back`), not on the fold it's scored on, which flattered its cross-validation.
+2 h of past per scored hour (`score_past_h`, `eval_past_h`), not 8. The leakage check runs every model.
+
+**Inputs (same day, the 13 local patients, 5 folds, cross-validation):**
+
+- Logistic's tremor reads harnet10's raw features (`raw_targets: [tremor]`), its other outputs the
+  baselined ones: tremor balanced accuracy 0.40 → 0.45, tremor AUC over all hours 0.62 → 0.75, per patient
+  about the same (0.61 → 0.60); state unchanged. Shaking shows in the movement itself, and a patient whose
+  tremor is always there stops standing out against their own normal.
+- The transformer reads raw features for everything (`baseline: {mode: none}`): with the baseline each
+  patient's chances sat at the wrong height (state balanced accuracy 0.25, below chance; OFF AUC over all
+  hours 0.37), without it 0.35 and 0.48, rank score 0.12 → 0.15, OFF per patient 0.71 either way. The fold-1
+  gain from the baseline (0.52 → 0.64) chose its epoch on the scored fold and looked only at OFF per patient.
+- The transformer's tremor stays weak and backwards across patients (AUC 0.35 over all hours) with or
+  without the baseline; not explained yet. Check-ins don't move its predictions (at most 0.0001 when past
+  check-ins are given): they enter through the frozen pretrained body, so the heads never learn to read them.
+- Logistic ranks first on these patients (0.20 vs 0.15). The 50-patient run decides.
+
 ### How OFF is defined and counted
 
 _Owner: Sam Selvaraj · Decided: 2026-11-10_

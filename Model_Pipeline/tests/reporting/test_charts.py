@@ -45,12 +45,12 @@ def test_chance_is_where_guessing_lands():
     assert charts.chance_level("sleep_now", "balanced_accuracy") == 0.5
     assert charts.chance_level("state_now", "score_spearman") == 0.0
     assert charts.chance_level("state_now", "macro_f1") is None
-    assert charts.chance_level("state_now", "off_auc_within") == 0.5
+    assert charts.chance_level("state_now", "off_auc_per_patient") == 0.5
 
 
 def test_the_scorecard_shows_each_question_pooled_and_within_and_skips_what_is_missing():
-    scores = {"off_auc": 0.7, "off_auc_within": 0.8, "on_auc": math.nan, "on_auc_within": math.nan,
-              "balanced_accuracy": 0.2, "macro_f1": 0.1, "score_spearman": -0.1, "score_spearman_within": 0.3}
+    scores = {"off_auc": 0.7, "off_auc_per_patient": 0.8, "on_auc": math.nan, "on_auc_per_patient": math.nan,
+              "balanced_accuracy": 0.2, "macro_f1": 0.1, "score_spearman": -0.1, "score_spearman_per_patient": 0.3}
     rows = charts.scorecard_rows("state_now", scores)
     assert [r[0] for r in rows] == ["off_auc", "balanced_accuracy", "macro_f1", "score_spearman"]
     assert rows[0][1:] == (0.7, 0.8) and math.isnan(rows[1][2])

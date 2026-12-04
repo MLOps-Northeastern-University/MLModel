@@ -12,7 +12,7 @@ def writer(tmp_path, tracker, **kw):
 
 
 def scores():
-    return {"state_now": {"hours": 4, "off_auc": 0.7, "off_auc_within": 0.8, "balanced_accuracy": 0.3}}
+    return {"state_now": {"hours": 4, "off_auc": 0.7, "off_auc_per_patient": 0.8, "balanced_accuracy": 0.3}}
 
 
 def test_each_run_gets_its_own_scorecard_and_confusion_matrices(tmp_path):
@@ -74,9 +74,14 @@ def test_the_comparison_starts_with_each_states_recall_and_names_only_real_metri
     assert DEFAULT_COMPARE[:3] == recalls == ("cv/state_now/recall_off", "cv/state_now/recall_on",
                                               "cv/state_now/recall_dyskinetic")
     configured = load_config()["train"]["charts"]["compare"]
-    assert tuple(configured[:3]) == recalls
+    # The config's starts with the ranking score and its parts, then the balanced accuracies and recalls.
+    assert tuple(configured[:3]) == ("cv/overall/rank_score", "cv/overall/state_score", "cv/overall/tremor_score")
+    assert tuple(configured[5:8]) == recalls
     # Every metric named is one the scores give, so no bar of the chart is always missing.
     for name in set(DEFAULT_COMPARE) | set(configured):
         _, label, metric = name.split("/")
+        if label == "overall":
+            assert metric in ("rank_score", "state_score", "tremor_score"), name
+            continue
         k = len(get_target(parse_label(label)[0]).classes)
         assert metric in label_scores(label, np.arange(k), np.eye(k), ["A"] * k), name

@@ -75,23 +75,30 @@ models:
   candidates:
     # The baselines: each 10-s window on its own, no past (MODEL.md, Experiment order, stage 0).
     # Every candidate reads harnet10's features relative to the patient's own past 7 days
-    # (baseline: models/patient_baseline.py): on fold 1 it lifted OFF within patients from 0.58 to
+    # (baseline: models/patient_baseline.py): on fold 1 it lifted OFF per patient from 0.58 to
     # 0.64 (logistic), 0.56 to 0.60 (boosting) and 0.52 to 0.64 (transformer).
     # 10 of each labelled hour's windows to train on (the default is 60): about 6x faster to fit,
     # which tuning (many fits) needs on the CPU; predictions still use every window.
+    # Logistic's tremor reads the raw features (raw_targets), its other outputs the baselined ones:
+    # on the 13 local patients tremor balanced accuracy 0.40 -> 0.45 and AUC 0.62 -> 0.75 (all hours),
+    # state unchanged (MODEL.md, "How models are ranked").
     - name: window_logistic
       family: window_logistic
-      params: {windows_per_hour: 10, baseline: {mode: rolling}}
+      params: {windows_per_hour: 10, baseline: {mode: rolling}, raw_targets: [tremor]}
     - name: window_boosting
       family: window_boosting
       params: {windows_per_hour: 10, baseline: {mode: rolling}}
     # The window model (MODEL.md, Architecture and Training). Its settings are the defaults in
     # model_pipeline/models/motor_causal_transformer/model.py; a block set here is merged into them.
-    # The diary step runs up to 30 epochs and stops after 6 without a better OFF score within patients
-    # (select_by): the mean of OFF, dyskinetic and tremor kept epochs where OFF had dropped.
+    # The diary step runs up to 30 epochs and stops after 6 without a better ranking score
+    # (select_by: rank_score, the score selection ranks by) on the 20% of its training patients held
+    # back for it, never on the fold it's scored on. 2 h of past per scored hour (the defaults).
+    # No patient baseline: on the 13 local patients it put each patient's chances at the wrong height
+    # (state balanced accuracy 0.25, below chance; 0.35 without it, rank score 0.12 -> 0.15), with no
+    # gain per patient (OFF 0.71 either way) or for tremor.
     - name: motor_causal_transformer
       family: motor_causal_transformer
-      params: {baseline: {mode: rolling}, diary: {max_epochs: 30, patience: 6, select_by: off_auc_within}}
+      params: {baseline: {mode: none}, diary: {max_epochs: 30, patience: 6, select_by: rank_score}}
 
 train:
   # model_pipeline/steps/train.py. Every candidate trains with each seed on every fold; the cv
@@ -112,26 +119,28 @@ train:
     # train run. Attached to the MLflow runs and kept in artifacts/charts/.
     enabled: true
     folds: true
-    # Per-class accuracy (recall) first: how often each answer the patient gives is the one the model
-    # picks. Then the AUCs.
-    compare: [cv/state_now/recall_off, cv/state_now/recall_on, cv/state_now/recall_dyskinetic,
+    # The ranking score first (selection.metric), then per-class accuracy (recall): how often each
+    # answer the patient gives is the one the model picks. Then the AUCs.
+    compare: [cv/overall/rank_score, cv/overall/state_score, cv/overall/tremor_score,
+              cv/state_now/balanced_accuracy, cv/tremor_now/balanced_accuracy, cv/state_now/recall_off, cv/state_now/recall_on, cv/state_now/recall_dyskinetic,
               cv/tremor_now/recall_none, cv/tremor_now/recall_weak_or_slight,
-              cv/tremor_now/recall_strong_or_severe, cv/state_now/off_auc_within,
-              cv/state_next_hour/off_auc_within, cv/tremor_now/any_tremor_auc_within,
-              cv/sleep_now/asleep_auc_within]
+              cv/tremor_now/recall_strong_or_severe, cv/state_now/off_auc_per_patient,
+              cv/state_next_hour/off_auc_per_patient, cv/tremor_now/any_tremor_auc_per_patient,
+              cv/sleep_now/asleep_auc_per_patient]
   leakage_check:
     # Trained on labels shuffled among the training hours, these candidates must score
-    # near chance: every AUC between 1 - max_auc and max_auc, or the run stops.
-    candidates: [window_boosting]
+    # near chance: every AUC between 1 - max_auc and max_auc, or the run stops. The transformer too:
+    # only it reads doses and check-ins, so a leak through them would show only in it.
+    candidates: [window_logistic, window_boosting, motor_causal_transformer]
     max_auc: 0.6
     # The targets judged. Not sleep: a model fitted to random labels still follows how much the wrist
     # moves, and sleep hours barely move, so sleep AUC lands far from 0.5 with no leak (0.71 on the
     # real data). A leak through events or check-ins would show in state and tremor.
     targets: [state, tremor]
-    # Only the within-patient AUCs: the pooled ones follow how much each patient moves (patients who
+    # Only the per-patient AUCs: the pooled ones follow how much each patient moves (patients who
     # move less are OFF more often), so a model fitted to random labels scored pooled OFF AUC 0.36 on
-    # the real data with no leak. A leak would still raise the within-patient AUC.
-    within_only: true
+    # the real data with no leak. A leak would still raise the per-patient AUC.
+    per_patient_only: true
 
 tune:
   # model_pipeline/steps/tune.py. Each trial is a full cross-validation with this seed, scored by
@@ -165,9 +174,11 @@ mlflow:
   experiment: parkinsons-risk
 
 selection:
-  # The metric that picks the best candidate, and that tuning maximises: OFF within each patient,
-  # what the dashboard shows (following one patient through the day). Pooled is still logged.
-  metric: cv/state_now/off_auc_within
+  # The metric that picks the best candidate, that tuning maximises and that the transformer keeps its
+  # epoch by: the ranking score (core/metrics.rank_scores; MODEL.md, "How models are ranked"). The mean
+  # of a state score (OFF and dyskinetic AUC per patient, state balanced accuracy) and a tremor score
+  # (any-tremor AUC per patient, tremor balanced accuracy), each part measured above its chance.
+  metric: cv/overall/rank_score
 
 evaluation:
   # model_pipeline/steps/evaluate.py: the pooled AUC's interval, patients resampled this many
@@ -176,17 +187,18 @@ evaluation:
   interval: 0.95
 
 validation_gate:
-  # A candidate fails when one of these is missing or below its value. 0.5 is chance:
-  # PLACEHOLDER until the baselines set a real floor.
-  min:
-    cv/state_now/off_auc: 0.5
-    cv/tremor_now/any_tremor_auc: 0.5
+  # A candidate fails when one of these is missing or below its value. None for now (2026-12-03): a
+  # model replaces the live one when it ranks better (release_gate), so no fixed floor can keep a
+  # better model out. Floors can be added here once real runs show where they belong.
+  min: {}
 
 release_gate:
   # MODEL.md, "Release gate and retraining". Each metric is a cross-validation
-  # summary; must_improve true means strictly better, false means not worse.
+  # summary; must_improve true means strictly better, false means not worse. The ranking score must
+  # improve (skipped, with a warning, against a model from before it, like v1).
   rules:
-    - {metric: cv/state_now/off_auc, must_improve: true}
+    - {metric: cv/overall/rank_score, must_improve: true}
+    - {metric: cv/state_now/off_auc, must_improve: false}
     - {metric: cv/state_now/off_auc_no_dbs, must_improve: false}
     - {metric: cv/tremor_now/any_tremor_auc, must_improve: false}
     - {metric: cv/state_now/dyskinetic_auc, must_improve: false}

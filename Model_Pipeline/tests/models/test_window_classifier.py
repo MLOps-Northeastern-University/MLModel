@@ -232,3 +232,24 @@ def test_a_model_without_the_patient_baseline_keeps_nothing():
     assert model.baseline_sums("D", data.windows["D"]) is None
     with pytest.raises(Exception, match="fitted"):
         WindowLogistic(["state"], spec=SPEC).baseline_sums("D", data.windows["D"])
+
+
+@pytest.mark.parametrize("family, params", FAMILIES)
+def test_raw_targets_read_the_features_without_the_baseline_and_the_rest_keep_it(tmp_path, family, params):
+    data = dataset()
+    baseline = {"mode": "rolling", "window_h": 4, "warmup_h": 1}
+    mixed, _ = fitted(family, {**params, "baseline": baseline, "raw_targets": ["tremor"]}, data)
+    with_baseline, _ = fitted(family, {**params, "baseline": baseline}, data)
+    plain, _ = fitted(family, params, data)
+    out, base, raw = mixed.predict(data), with_baseline.predict(data), plain.predict(data)
+    # Tremor as without the baseline, everything else as with it.
+    np.testing.assert_allclose(out.probs["tremor_now"], raw.probs["tremor_now"])
+    np.testing.assert_allclose(out.probs["state_now"], base.probs["state_now"])
+    mixed.save(tmp_path / "m")
+    loaded = family.load(tmp_path / "m")
+    np.testing.assert_array_equal(out.probs["tremor_now"], loaded.predict(data).probs["tremor_now"])
+
+
+def test_raw_targets_must_be_the_models_targets():
+    with pytest.raises(ConfigError, match="raw_targets"):
+        WindowLogistic(["state"], params={"raw_targets": ["tremor"]}, spec=SPEC)

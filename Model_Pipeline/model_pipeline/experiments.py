@@ -39,7 +39,7 @@ from typing import Dict, List, Mapping, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from model_pipeline.core.metrics import label_scores, mean_scores
+from model_pipeline.core.metrics import OVERALL, label_scores, mean_scores, rank_scores
 from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT, get_target, parse_label
 from model_pipeline.utils.file_io import write_json
 from model_pipeline.utils.logging_setup import get_logger
@@ -229,7 +229,13 @@ def concat(parts) -> Dict[str, pd.DataFrame]:
 
 
 def named(split, scores, suffix="") -> Dict[str, float]:
-    """{label: {metric: v}} as tracker names, {split}/{label}/{metric}{suffix}, leaving out NaN."""
+    """{label: {metric: v}} as tracker names, {split}/{label}/{metric}{suffix}, leaving out NaN.
+
+    Scores (no suffix) also get the ranking score, {split}/overall/rank_score with its state_score and
+    tremor_score (core/metrics.rank_scores), from the same split's scores.
+    """
+    if not suffix and OVERALL not in scores:
+        scores = {**scores, OVERALL: rank_scores(scores)}
     return {f"{split}/{label}/{metric}{suffix}": v for label, s in scores.items() for metric, v in s.items()
             if isinstance(v, (int, float)) and math.isfinite(v)}
 

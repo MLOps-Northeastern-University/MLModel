@@ -35,6 +35,9 @@ from model_pipeline.utils.logging_setup import get_logger, log_context
 
 logger = get_logger(__name__)
 
+# Scores of no one label, such as the ranking score cv/overall/rank_score (core/metrics.rank_scores).
+OVERALL = "overall"
+
 # The splits a metric can belong to. "cv" is a summary across folds.
 SPLITS = ("train", "val", "test", "cv")
 # Run-level metrics with no split or target: run/<metric>, such as run/duration_s.
@@ -77,7 +80,7 @@ def validate_metric_name(name):
         return
     if len(parts) == 3:
         split, label, metric = parts
-        if split in SPLITS and label in LABEL_NAMES and _METRIC_PART.match(metric):
+        if split in SPLITS and (label in LABEL_NAMES or label == OVERALL) and _METRIC_PART.match(metric):
             return
     raise TrackingError(
         f"metric name {name!r} must be {{split}}/{{label}}/{{metric}} with split in {SPLITS}, "

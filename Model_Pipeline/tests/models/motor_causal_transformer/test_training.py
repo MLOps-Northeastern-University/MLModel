@@ -12,7 +12,7 @@ from model_pipeline.models.motor_causal_transformer.data import prepare
 from model_pipeline.models.motor_causal_transformer.network import MotorNetwork
 from model_pipeline.models.motor_causal_transformer.pretraining import MovementForecast
 from model_pipeline.models.motor_causal_transformer.training import (
-    DiarySettings, PretrainSettings, class_counts, prefetch, pretrain, score_hours, train_diary, within_scores)
+    DiarySettings, PretrainSettings, class_counts, prefetch, pretrain, score_hours, train_diary, epoch_scores)
 
 H = 3600
 LABELS = ("sleep_now", "state_now", "tremor_now", "sleep_next_hour", "state_next_hour", "tremor_next_hour")
@@ -69,7 +69,7 @@ def test_settings_default_to_the_final_recipe_and_refuse_bad_values():
     d = DiarySettings()
     assert (d.max_epochs, d.patience, d.chunk_h, d.past_h, d.lr, d.weight_decay, d.feature_noise) == \
         (15, 3, 8, 1, 3e-4, 0.1, 0.1)
-    assert d.learn == ("heads", "pooling") and d.eval_past_h == (1, 2, 4, 8) and d.check_ins_per_day == 4.0
+    assert d.learn == ("heads", "pooling") and d.eval_past_h == (2,) and d.check_ins_per_day == 4.0
     p = PretrainSettings()
     assert (p.epochs, p.weight_decay, p.check_ins_per_day) == (20, 0.01, 4.0)
     for kw, match in (({"batch": 0}, "batch"), ({"lr": 0.0}, "lr"), ({"feature_noise": -1}, "feature_noise"),
@@ -105,11 +105,11 @@ def test_within_scores_are_per_patient_and_averaged_over_past_lengths():
                 rows.append({"participant_id": pid, "hour_index": h, "past_h": past, "state_now_y": float(y),
                              "state_now_p": state_p, "tremor_now_y": float(h % 2),
                              "tremor_now_p": np.array([0.2, 0.4, 0.4]) if h % 2 else np.array([0.8, 0.1, 0.1])})
-    s = within_scores(pd.DataFrame(rows))
-    assert s["off_auc_within"] == pytest.approx(0.5)                # 1.0 and 0.0, averaged over the pasts
-    assert s["tremor_any_auc_within"] == pytest.approx(1.0)
-    assert math.isfinite(s["within_auc"])
-    assert math.isnan(within_scores(pd.DataFrame())["within_auc"])
+    s = epoch_scores(pd.DataFrame(rows))
+    assert s["off_auc_per_patient"] == pytest.approx(0.5)                # 1.0 and 0.0, averaged over the pasts
+    assert s["any_tremor_auc_per_patient"] == pytest.approx(1.0)
+    assert math.isfinite(s["mean_auc_per_patient"])
+    assert math.isnan(epoch_scores(pd.DataFrame())["mean_auc_per_patient"])
 
 
 def test_class_counts_count_now_answers_plus_one():
@@ -167,7 +167,7 @@ def test_the_diary_step_learns_the_heads_keeps_the_body_and_the_best_epoch():
     settings = DiarySettings(max_epochs=6, patience=2, chunk_h=4, eval_past_h=(1, 2), lr=3e-3)
     result = train_diary(net, train, val, settings, "cpu", np.random.default_rng(0))
     assert 1 <= result.best_epoch <= len(result.history) <= 6
-    assert result.best_score == max(line["within_auc"] for line in result.history)
+    assert result.best_score == max(line["rank_score"] for line in result.history)
     assert result.best_score > 0.8                                   # the features give OFF away
     state = net.state_dict()
     assert all(torch.equal(state[k], v) for k, v in body.items())    # frozen: exactly as before
@@ -206,9 +206,10 @@ def test_select_by_keeps_the_epoch_best_at_that_question_and_refuses_unknown_one
     train, val = {k: recs[k] for k in ("A", "B", "C")}, {"D": recs["D"]}
     net = network()
     net.movement.fit(r.features for r in train.values())
-    settings = DiarySettings(max_epochs=4, patience=4, chunk_h=4, eval_past_h=(1,), lr=3e-3, select_by="off_auc_within")
+    settings = DiarySettings(max_epochs=4, patience=4, chunk_h=4, eval_past_h=(1,), lr=3e-3,
+                             select_by="off_auc_per_patient")
     result = train_diary(net, train, val, settings, "cpu", np.random.default_rng(0))
-    offs = [line["off_auc_within"] for line in result.history]
-    assert result.best_score == max(offs) and result.history[result.best_epoch - 1]["off_auc_within"] == max(offs)
+    offs = [line["off_auc_per_patient"] for line in result.history]
+    assert result.best_score == max(offs) and result.history[result.best_epoch - 1]["off_auc_per_patient"] == max(offs)
     with pytest.raises(ConfigError, match="select_by"):
         DiarySettings(select_by="loss")

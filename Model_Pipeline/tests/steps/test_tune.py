@@ -14,7 +14,7 @@ from tests.steps.test_train import SPLIT, TINY_TRANSFORMER, WINDOWS, data
 LOGISTIC = {"name": "window_logistic", "family": "window_logistic"}
 
 
-def config(tmp_path, tune, entries=(LOGISTIC,), metric="cv/state_now/off_auc_within"):
+def config(tmp_path, tune, entries=(LOGISTIC,), metric="cv/state_now/off_auc_per_patient"):
     return {"windows": WINDOWS, "resolved_paths": {"artifacts_dir": tmp_path},
             "models": {"targets": ["sleep", "state", "tremor"], "horizons": ["now", "next_hour"],
                        "candidates": list(entries)},
@@ -35,12 +35,12 @@ def test_each_trial_is_a_tracked_cross_validation_and_the_best_is_kept(tmp_path)
     entry = out["window_logistic"]
     assert entry["trials"] == 3 and 1e-3 <= entry["params"]["c"] <= 1.0 and entry["split_hash"] == SPLIT.hash
     tune = tracker.find("tune")
-    assert tune.tags["metric"] == "cv/state_now/off_auc_within"
+    assert tune.tags["metric"] == "cv/state_now/off_auc_per_patient"
     [candidate] = tracker.children(tune.run_id)
     trials = tracker.children(candidate.run_id)
     assert [t.name for t in trials] == ["trial-0", "trial-1", "trial-2"]
     assert [f.name for f in tracker.children(trials[0].run_id)] == ["seed-0-fold-1", "seed-0-fold-2", "seed-0-fold-3"]
-    values = [t.latest("cv/state_now/off_auc_within") for t in trials]
+    values = [t.latest("cv/state_now/off_auc_per_patient") for t in trials]
     assert entry["value"] == max(values) and candidate.latest("run/tune_trials") == 3
     assert candidate.params["best.c"] == entry["params"]["c"]
     assert candidate.artifacts and candidate.artifacts[0][1] == "tuning"

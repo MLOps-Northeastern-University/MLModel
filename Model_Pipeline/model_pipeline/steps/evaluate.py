@@ -3,7 +3,7 @@
 Owner: P1 (component F).
 
 train.py already scores every candidate's out-of-fold hours (core/metrics.py): cv/<label>/<metric>,
-pooled and within patients, and _fold_sd. This step reads its outputs,
+pooled and per patient, and _fold_sd. This step reads its outputs,
 
     artifacts/candidates.json           name, metrics, ... per candidate
     artifacts/predictions/<label>.csv   participant_id, hour_index, fold, seed, model, worn, y_true,

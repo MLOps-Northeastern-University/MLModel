@@ -100,8 +100,8 @@ def test_a_missing_metric_stops_the_run():
 
 def test_reads_the_rules_from_the_real_config():
     gate = CompareProduction(load_config(), MemoryTracker())
-    assert len(gate.rules) == 6
-    assert gate.rules[0] == {"metric": "cv/state_now/off_auc", "must_improve": True}
+    assert len(gate.rules) == 7
+    assert gate.rules[0] == {"metric": "cv/overall/rank_score", "must_improve": True}
     assert all(rule["must_improve"] is False for rule in gate.rules[1:])
 
 
