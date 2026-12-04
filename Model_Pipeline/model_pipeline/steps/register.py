@@ -96,6 +96,17 @@ def active_metrics(family_dir):
     return _read_json(_join(family_dir, f"v{version}", "metrics.json"))
 
 
+def active_split(family_dir):
+    """The patient split (split_hash) the active version was cross-validated on, or None."""
+    version = active_version(family_dir)
+    if version is None:
+        return None
+    try:
+        return _read_json(_join(family_dir, f"v{version}", "manifest.json")).get("split_hash")
+    except (OSError, ValueError):
+        return None
+
+
 def publish(bundle_dir, family_dir, version):
     """Upload the bundle as v<version>, with its version and model_id in its manifest."""
     bundle_dir = Path(bundle_dir)

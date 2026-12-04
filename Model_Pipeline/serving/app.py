@@ -3,9 +3,12 @@
     GET  /healthz     the process answers (liveness)
     GET  /readyz      a model is loaded: 503 until then, so Cloud Run sends no traffic before
     GET  /v1/model    the version served, what it needs and predicts, the one before, the last check
-    POST /v1/score    score a patient's hours: {"patient": {"id", "affected_side"}, "hours": [...]};
+    POST /v1/score    score a patient's hours: {"patient": {"id", "affected_side", "dbs"}, "hours": [...],
+                      "doses": [...], "check_ins": [...]} (doses and check-ins for a model that reads
+                      them, GET /v1/model's needs: "events");
                       each hour comes back with its scores, whether it's final, and (for a model
-                      that scores windows) every worn 10-s window's P(OFF) if awake and P(asleep)
+                      that scores windows) every worn 10-s window's P(OFF) and P(dyskinetic) if
+                      awake, P(asleep), P(any tremor) and the expected tremor (0 to 2)
 
 Who may call it is Cloud Run's to enforce, before a request reaches this code: the service allows
 only the Backend's accounts (run.invoker, infra/engine.tf), and can be limited to traffic from
@@ -30,7 +33,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from model_pipeline.utils.logging_setup import get_logger
 from serving.chunks import ChunkStore
 from serving.loader import ModelHolder, NotReady
-from serving.scoring import MAX_HOURS, InputsMissing, Patient, Scorer, ScoringError
+from serving.doses import Dose
+from serving.scoring import MAX_EVENTS, MAX_HOURS, CheckIn, InputsMissing, Patient, Scorer, ScoringError
 from serving.settings import Settings
 
 logger = get_logger(__name__)
@@ -38,17 +42,36 @@ logger = get_logger(__name__)
 
 class PatientIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
     # The Backend's patient id: also a folder name in the stores, so nothing but letters, digits, - and _.
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     affected_side: Optional[Literal["left", "right"]] = None
+    # Deep brain stimulation, for a model that reads it; not set is scored as no.
+    dbs: Optional[bool] = None
+
+
+class DoseIn(BaseModel):
+    """A dose the patient logged as taken: when, and the prescription's name and amount as written."""
+    model_config = ConfigDict(extra="forbid")
+    taken_at: AwareDatetime
+    name: str = Field(min_length=1, max_length=200)
+    dose: str = Field(default="", max_length=100)
+
+
+class CheckInIn(BaseModel):
+    """A check-in's answers as scores: kinesia -3 to 3 and tremor 0 to 2 (None when not answered)."""
+    model_config = ConfigDict(extra="forbid")
+    answered_at: AwareDatetime
+    kinesia: Optional[int] = Field(default=None, ge=-3, le=3)
+    tremor: Optional[int] = Field(default=None, ge=0, le=2)
 
 
 class ScoreRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
     patient: PatientIn
     hours: List[AwareDatetime] = Field(min_length=1, max_length=MAX_HOURS)
+    # Doses and check-ins from a few hours before the first hour on, for a model that reads events
+    doses: List[DoseIn] = Field(default_factory=list, max_length=MAX_EVENTS)
+    check_ins: List[CheckInIn] = Field(default_factory=list, max_length=MAX_EVENTS)
 
 
 def create_app(settings: Optional[Settings] = None, holder: Optional[ModelHolder] = None,
@@ -98,7 +121,10 @@ def create_app(settings: Optional[Settings] = None, holder: Optional[ModelHolder
     @app.post("/v1/score")
     def score(request: ScoreRequest):
         try:
-            result = scorer.score(Patient(request.patient.id, request.patient.affected_side), request.hours)
+            patient = Patient(request.patient.id, request.patient.affected_side, request.patient.dbs)
+            doses = [Dose(d.taken_at, d.name, d.dose) for d in request.doses]
+            check_ins = [CheckIn(c.answered_at, c.kinesia, c.tremor) for c in request.check_ins]
+            result = scorer.score(patient, request.hours, doses=doses, check_ins=check_ins)
         except NotReady as exc:
             return JSONResponse({"detail": f"no model loaded: {exc}"}, status_code=503)
         except (InputsMissing, ScoringError) as exc:

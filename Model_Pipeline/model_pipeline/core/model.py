@@ -46,7 +46,8 @@ import pandas as pd
 from model_pipeline.core.data import GROUPS, Dataset, WindowSpec
 from model_pipeline.core.errors import ConfigError, ModelError, NotFittedError, SchemaError
 from model_pipeline.core.targets import (
-    ASLEEP, HORIZONS, HOUR_INDEX, PARTICIPANT, STATE_GROUPS, get_target, label_name, parse_label)
+    ASLEEP, HORIZONS, HOUR_INDEX, PARTICIPANT, STATE_GROUPS, classes_and_scores, get_target, label_name,
+    parse_label, state_group)
 from model_pipeline.utils.file_io import read_json, write_json
 from model_pipeline.utils.logging_setup import environment, get_logger, log_step
 
@@ -81,7 +82,7 @@ class Predictions:
     Attributes:
         hours: participant_id and hour_index, one row per diary hour scored.
         probs: {label: (n_hours, n_classes)} class probabilities, such as
-            {"sleep_now": (n, 2), "state_now": (n, 7), "tremor_now": (n, 3)}.
+            {"sleep_now": (n, 2), "state_now": (n, 3), "tremor_now": (n, 3)}.
         windows: {participant: WindowPredictions}, for models that score windows.
 
     Raises:
@@ -137,7 +138,8 @@ class Predictions:
         target, _ = parse_label(label)
         if target != "state" or group not in STATE_GROUPS:
             raise ConfigError(f"p_state needs a state label and one of {sorted(STATE_GROUPS)}")
-        return self._probs(label)[:, list(STATE_GROUPS[group])].sum(axis=1)
+        probs = self._probs(label)
+        return probs[:, list(state_group(group, probs.shape[1]))].sum(axis=1)
 
     def expected_score(self, label):
         """The expected diary score per hour: the sum of score x probability.
@@ -147,9 +149,10 @@ class Predictions:
         is wherever every scored class has probability 0.
         """
         target, _ = parse_label(label)
-        scores = get_target(target).scores
+        probs = self._probs(label)
+        scores = classes_and_scores(target, probs.shape[1])[1]
         scored = [i for i, s in enumerate(scores) if s is not None]
-        p = self._probs(label)[:, scored]
+        p = probs[:, scored]
         total = p.sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where(total > 0, p @ np.array([scores[i] for i in scored], float) / total, np.nan)
@@ -157,7 +160,8 @@ class Predictions:
     def frame(self, label):
         """One label's probabilities as a table: participant_id, hour_index, then a column per class."""
         target, _ = parse_label(label)
-        classes = pd.DataFrame(self._probs(label), columns=get_target(target).classes)
+        probs = self._probs(label)
+        classes = pd.DataFrame(probs, columns=classes_and_scores(target, probs.shape[1])[0])
         return pd.concat([self.hours, classes], axis=1)
 
     def _probs(self, label):
@@ -173,7 +177,8 @@ def _checked_probs(label, p, n, where):
         raise ModelError(f"{where}: {e}") from None
     k = len(get_target(target).classes)
     p = np.array(p, dtype=float)
-    if p.shape != (n, k):
+    # A state output 7 wide is a model from before the 3-class change (v1): still read, by its own classes.
+    if p.ndim != 2 or p.shape[0] != n or classes_and_scores(target, p.shape[1]) is None:
         raise ModelError(f"{where}: probabilities are {p.shape}, need ({n}, {k})")
     if not np.isfinite(p).all() or (p < 0).any():
         raise ModelError(f"{where}: probabilities must be finite and non-negative")

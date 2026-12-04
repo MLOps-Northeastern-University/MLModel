@@ -7,7 +7,7 @@ from model_pipeline.core.errors import ConfigError, ModelError
 from model_pipeline.models.motor_causal_transformer.pooling import GatedPooling, Pooled, hour_members
 
 LABELS = ("sleep_now", "state_now", "tremor_now")
-CLASSES = {"sleep_now": 2, "state_now": 7, "tremor_now": 3}
+CLASSES = {"sleep_now": 2, "state_now": 3, "tremor_now": 3}
 
 
 def example(seed=0, b=1, dtype=torch.float32):
@@ -78,7 +78,7 @@ def test_a_large_temperature_is_the_plain_average_and_a_small_one_lets_a_window_
     big = pooling(init_temperature=1e6)
     out, _ = big(h, probs, members)
     torch.testing.assert_close(out["state_now"].attention, out["state_now"].mean, rtol=1e-4, atol=1e-5)
-    small = pooling(init_temperature=0.01)
+    small = pooling(init_temperature=0.001)   # small enough that one window takes > 0.99 whatever the draw
     out, _ = small(h, probs, members)
     w = out["tremor_now"].weights[0, 0]
     top = int(w.argmax())

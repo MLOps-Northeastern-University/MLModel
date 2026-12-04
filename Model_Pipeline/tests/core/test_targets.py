@@ -6,11 +6,12 @@ import pytest
 
 from model_pipeline.core.errors import ConfigError, SchemaError
 from model_pipeline.core.targets import (
-    ASLEEP, AWAKE, KINESIA_SCORES, LABEL_NAMES, SLEEP_CLASSES, STATE_CLASSES, STATE_GROUPS, TARGETS,
-    TREMOR_CLASSES, TREMOR_SCORES, at_horizon, build_labels, get_target, label_name)
+    ASLEEP, AWAKE, KINESIA_SCORES, LABEL_NAMES, SEVEN_CLASS_STATE_GROUPS, SLEEP_CLASSES, STATE_CLASSES,
+    STATE_GROUPS, STATE_SCORES, TARGETS, TREMOR_CLASSES, TREMOR_SCORES, at_horizon, build_labels, get_target,
+    label_name, state_group)
 
-# State class indices for the fixture's answers: index = score + 3.
-SLIGHT_AKINESIA, GOOD, SEVERE_DYSKINESIA = 2, 3, 6
+# State class indices for the fixture's answers: index = the kinesia score's sign + 1.
+OFF, ON, DYSKINETIC = 0, 1, 2
 NAN = np.nan
 
 
@@ -31,20 +32,44 @@ def assert_values(series, expected):
     np.testing.assert_array_equal(series.to_numpy(), np.array(expected, dtype=float))
 
 
-def test_state_is_the_kinesia_score_and_sleep_its_own_target(table):
+def test_state_is_the_kinesia_scores_sign_and_sleep_its_own_target(table):
     assert_values(get_target("state").labels(table),
-                  [SLIGHT_AKINESIA, GOOD, SEVERE_DYSKINESIA, NAN, NAN, GOOD])   # no waking state while asleep
+                  [OFF, ON, DYSKINETIC, NAN, NAN, ON])   # no waking state while asleep
     assert_values(get_target("sleep").labels(table), [AWAKE, AWAKE, AWAKE, ASLEEP, NAN, AWAKE])
     assert get_target("state").classes == STATE_CLASSES and get_target("sleep").classes == SLEEP_CLASSES
 
 
+def test_every_kinesia_score_maps_to_its_sign(table):
+    # -3..-1 are OFF, 0 is ON, +1..+3 dyskinetic: the model predicts the broad state, not its severity.
+    scores = table.iloc[[0] * len(KINESIA_SCORES)].assign(kinesia_text="x", kinesia_score=list(KINESIA_SCORES))
+    assert_values(get_target("state").labels(scores), [OFF, OFF, OFF, ON, DYSKINETIC, DYSKINETIC, DYSKINETIC])
+
+
 def test_classes_line_up_with_scores_and_groups():
-    assert [STATE_CLASSES[s + 3] for s in (-3, 0, 3)] == ["severe_akinesia", "good_kinesia", "severe_dyskinesia"]
-    assert len(KINESIA_SCORES) == len(STATE_CLASSES) == 7 and SLEEP_CLASSES[ASLEEP] == "asleep"
+    assert STATE_CLASSES == ("off", "on", "dyskinetic") and STATE_SCORES == (-1, 0, 1)
+    assert get_target("state").scores == STATE_SCORES
+    assert KINESIA_SCORES == (-3, -2, -1, 0, 1, 2, 3) and SLEEP_CLASSES[ASLEEP] == "asleep"
     assert len(TREMOR_SCORES) == len(TREMOR_CLASSES)
-    # Every class belongs to exactly one broad state, and off is the akinesia scores.
+    # Every class belongs to exactly one broad state, and each group is its own class.
     assert sorted(i for group in STATE_GROUPS.values() for i in group) == list(range(len(STATE_CLASSES)))
-    assert [KINESIA_SCORES[i] for i in STATE_GROUPS["off"]] == [-3, -2, -1]
+    assert {name: STATE_CLASSES[i] for name, (i,) in STATE_GROUPS.items()} == {n: n for n in STATE_GROUPS}
+    # The v1 (7-class) groups cover the 7 kinesia scores the same way, off being the akinesia scores.
+    assert sorted(i for g in SEVEN_CLASS_STATE_GROUPS.values() for i in g) == list(range(len(KINESIA_SCORES)))
+    assert [KINESIA_SCORES[i] for i in SEVEN_CLASS_STATE_GROUPS["off"]] == [-3, -2, -1]
+
+
+def test_state_group_by_output_size():
+    for group in STATE_GROUPS:
+        assert state_group(group, 3) == STATE_GROUPS[group]
+        assert state_group(group, 7) == SEVEN_CLASS_STATE_GROUPS[group]   # a v1 model, still served
+    assert state_group("off", 7) == (0, 1, 2) and state_group("on", 7) == (3,)
+    assert state_group("dyskinetic", 7) == (4, 5, 6)
+
+
+@pytest.mark.parametrize("group, n_classes", [("off", 5), ("off", 2), ("on", 0), ("asleep", 3), ("asleep", 7)])
+def test_state_group_raises_for_another_size_or_group(group, n_classes):
+    with pytest.raises(ConfigError, match="no state group"):
+        state_group(group, n_classes)
 
 
 def test_off_does_not_depend_on_tremor(table):
@@ -72,7 +97,7 @@ def test_no_data_is_nan_not_zero(table):
 def test_next_hour_stays_within_a_participant(table):
     y = get_target("state").labels(table)
     # P1's last hour has no next hour, and P2's hour 10 must not borrow P1's hour 11.
-    assert_values(at_horizon(table, y, "next_hour"), [GOOD, SEVERE_DYSKINESIA, NAN, NAN, NAN, NAN])
+    assert_values(at_horizon(table, y, "next_hour"), [ON, DYSKINETIC, NAN, NAN, NAN, NAN])
     sleep = get_target("sleep").labels(table)
     assert_values(at_horizon(table, sleep, "next_hour"), [AWAKE, AWAKE, ASLEEP, NAN, NAN, NAN])
     assert at_horizon(table, y, "now") is y

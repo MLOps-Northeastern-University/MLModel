@@ -43,7 +43,7 @@ MLflow, through the Tracker:
         └── final               the saved model as an artifact; test/<label>/<metric> and charts if scored
 
 Charts (reporting/, train.charts): each run above that has predictions gets a scorecard (every
-score, pooled and within, against chance) and a confusion matrix per label, under charts/ in its
+score, pooled and per patient, against chance) and a confusion matrix per label, under charts/ in its
 artifacts and in artifacts/charts/<candidate>/<run>/. A chart that fails to draw is a warning, never
 a failed run.
 
@@ -194,7 +194,8 @@ class TrainModels:
                                                 f"{name}, final model on the test patients")
                     metrics.update(test_metrics)
                     frames.append(test_frames)
-        summary = ", ".join(f"{k} {v:.3f}" for k, v in metrics.items() if k.endswith("off_auc_within"))
+        summary = ", ".join(f"{k} {v:.3f}" for k, v in metrics.items()
+                            if k.endswith(("rank_score", "off_auc_per_patient")))
         logger.info("trained %s: %s", name, summary,
                     extra={"event": "candidate_trained", "candidate": name, "final_params": final_params})
         return ({"name": name, "family": template.family, "run_id": run_id, "model_dir": str(folder),
@@ -210,14 +211,15 @@ class TrainModels:
         barely move, so its sleep AUC lands far from 0.5 in a random direction with no leak at all. A leak
         through the inputs (events or check-ins built from the diary) would show in state and tremor.
 
-        within_only (train.leakage_check.within_only) judges only the within-patient AUCs. The pooled
+        per_patient_only (train.leakage_check.per_patient_only) judges only the per-patient AUCs. The pooled
         ones mix patients, and patients who move less are OFF more often: a model fitted to random labels
         still follows how much each patient moves, so its pooled AUC lands far from 0.5 (0.36 on the real
         data) with no leak. Within one patient that effect is gone, and a leak would still raise the AUC.
         """
         limit = self.settings["leakage_check"]["max_auc"]
         targets = set(self.settings["leakage_check"]["targets"])
-        judged = ("_auc_within",) if self.settings["leakage_check"]["within_only"] else ("_auc", "_auc_within")
+        per_patient_only = self.settings["leakage_check"]["per_patient_only"]
+        judged = ("_auc_per_patient",) if per_patient_only else ("_auc", "_auc_per_patient")
         seed = self.settings["seeds"][0]
         rng = np.random.default_rng(seed)
         with self.tracker.run(f"leakage_check-{name}", tags={"family": template.family}), \
@@ -270,12 +272,12 @@ def _settings(cfg):
     if not isinstance(targets, list) or not targets or set(targets) - set(TARGETS):
         raise ConfigError(f"train.leakage_check.targets must be a list of targets from {sorted(TARGETS)}, "
                           f"not {targets!r}")
-    within_only = check.get("within_only", False)
-    if not isinstance(within_only, bool):
-        raise ConfigError("train.leakage_check.within_only must be true or false")
+    per_patient_only = check.get("per_patient_only", False)
+    if not isinstance(per_patient_only, bool):
+        raise ConfigError("train.leakage_check.per_patient_only must be true or false")
     return {"seeds": seeds, "score_test": section["score_test"], "use_tuned": section.get("use_tuned", False),
             "leakage_check": {"candidates": names, "max_auc": float(limit) if names else None,
-                              "targets": list(targets), "within_only": within_only}}
+                              "targets": list(targets), "per_patient_only": per_patient_only}}
 
 
 def main(argv=None):
@@ -290,7 +292,7 @@ def main(argv=None):
     configure_logging(cfg)
     results = TrainModels(cfg, MlflowTracker.from_config(cfg)).run()
     for r in results:
-        within = sorted((k, v) for k, v in r["metrics"].items() if k.endswith("off_auc_within"))
+        within = sorted((k, v) for k, v in r["metrics"].items() if k.endswith("off_auc_per_patient"))
         print(f"{r['name']}: " + ", ".join(f"{k} {v:.3f}" for k, v in within))
     return 0
 

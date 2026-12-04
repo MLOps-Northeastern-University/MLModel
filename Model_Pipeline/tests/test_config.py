@@ -48,18 +48,20 @@ def test_choosing_candidates_keeps_only_those_in_config_order(tmp_path):
     cfg = make_config(tmp_path)
     chosen = choose_candidates(cfg, ["motor_causal_transformer", "window_logistic"])
     assert names(chosen) == ["window_logistic", "motor_causal_transformer"]
-    assert list(chosen["tune"]["candidates"]) == ["window_logistic"]       # the transformer isn't tuned
+    assert list(chosen["tune"]["candidates"]) == ["window_logistic", "motor_causal_transformer"]
     assert len(names(cfg)) == 3                                           # the config itself is unchanged
 
 
 def test_the_leakage_check_runs_on_a_chosen_candidate(tmp_path):
     cfg = make_config(tmp_path)
-    # model.yaml runs the check on window_boosting. A run that trains it keeps that; a run that doesn't moves
-    # the check to the first candidate it does train.
-    assert cfg["train"]["leakage_check"]["candidates"] == ["window_boosting"]
+    # model.yaml runs the check on every candidate. A run keeps those it trains; a run that trains none of
+    # them moves the check to the first candidate it does train.
+    assert cfg["train"]["leakage_check"]["candidates"] == [
+        "window_logistic", "window_boosting", "motor_causal_transformer"]
     kept = choose_candidates(cfg, ["window_boosting", "window_logistic"])
-    assert kept["train"]["leakage_check"]["candidates"] == ["window_boosting"]
-    moved = choose_candidates(cfg, ["window_logistic"])
+    assert kept["train"]["leakage_check"]["candidates"] == ["window_logistic", "window_boosting"]
+    only = make_config(tmp_path, train={"leakage_check": {"candidates": ["window_boosting"]}})
+    moved = choose_candidates(only, ["window_logistic"])
     assert moved["train"]["leakage_check"]["candidates"] == ["window_logistic"]
 
 
@@ -77,3 +79,14 @@ def test_a_leakage_check_turned_off_stays_off(tmp_path):
 def test_bad_candidate_names_are_refused(tmp_path, chosen, match):
     with pytest.raises(ValueError, match=match):
         choose_candidates(make_config(tmp_path), chosen)
+
+
+def test_the_gates_are_at_their_real_settings():
+    # No validation floors (2026-12-03): a model replaces the live one when it ranks better. A 0.15 AUC gap.
+    cfg = load_config()
+    assert cfg["validation_gate"]["min"] == {}
+    assert [(c["label"], c["metric"], c["max_gap"]) for c in cfg["bias"]["checks"]] == [
+        ("state_now", "off_auc", 0.15), ("tremor_now", "any_tremor_auc", 0.15), ("sleep_now", "asleep_auc", 0.15)]
+    assert len(cfg["release_gate"]["rules"]) == 7
+    assert cfg["release_gate"]["rules"][0] == {"metric": "cv/overall/rank_score", "must_improve": True}
+    assert cfg["selection"]["metric"] == "cv/overall/rank_score"

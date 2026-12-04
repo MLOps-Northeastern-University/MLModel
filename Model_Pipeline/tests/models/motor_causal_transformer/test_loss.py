@@ -10,7 +10,7 @@ from model_pipeline.core.targets import TARGETS
 from model_pipeline.models.motor_causal_transformer.loss import EPS, MILLoss, as_floats, balanced_weights
 from model_pipeline.models.motor_causal_transformer.pooling import Pooled, hour_members
 
-K = {"sleep": 2, "state": 7, "tremor": 3}
+K = {"sleep": 2, "state": 3, "tremor": 3}
 LABELS = ("sleep_now", "state_now", "tremor_now", "state_next_hour")
 
 
@@ -76,7 +76,7 @@ def reference(loss, pooled, logits, members, targets, has):
                                       {"label_weights": {"state_now": 2.0}}])
 def test_matches_the_loss_written_out_plainly(settings):
     loss = MILLoss(**settings)
-    loss.set_class_weights({"state": [0.5, 1, 2, 1, 3, 1, 0.7], "sleep": [1.5, 0.4]})
+    loss.set_class_weights({"state": [0.5, 2, 0.7], "sleep": [1.5, 0.4]})
     args = batch()
     out = loss(*args)
     assert out.total.item() == pytest.approx(reference(loss, *args), rel=1e-5)
@@ -95,7 +95,10 @@ def test_a_near_miss_costs_less_than_a_far_one_and_sleep_has_no_distance():
         return loss({label: Pooled(p, p, members.float())}, logits, members,
                     {label: torch.tensor([[float(answer)]])}, torch.ones(1, 1, dtype=torch.bool)).total.item()
 
-    assert cost("state_now", 2, 3, 7) < cost("state_now", 6, 3, 7)    # one score off vs three
+    # For an OFF hour, ON is one step off and dyskinetic two: the far guess costs more.
+    assert cost("state_now", 1, 0, 3) < cost("state_now", 2, 0, 3)
+    assert cost("state_now", 1, 2, 3) < cost("state_now", 0, 2, 3)    # and the same for a dyskinetic hour
+    assert cost("state_now", 0, 1, 3) == pytest.approx(cost("state_now", 2, 1, 3))   # ON is as far from both
     assert cost("tremor_now", 1, 0, 3) < cost("tremor_now", 2, 0, 3)
     no_lam = MILLoss(lam=0.0)
     p = torch.tensor([[[0.3, 0.7]]])
@@ -131,7 +134,7 @@ def test_class_weights_of_one_are_the_plain_mean_and_a_rare_class_counts_more():
     pooled, logits, members, targets, has = batch()
     plain = MILLoss()(pooled, logits, members, targets, has)
     ones = MILLoss()
-    ones.set_class_weights({"state": torch.ones(7)})
+    ones.set_class_weights({"state": torch.ones(3)})
     assert torch.equal(ones(pooled, logits, members, targets, has).total, plain.total)
     # Weighting the class of the worst-predicted hour up pulls the mean towards that hour.
     loss = MILLoss(beta=0.0)
@@ -163,7 +166,7 @@ def test_balanced_weights_are_scikit_learns_and_capped():
 
 def test_gradcheck_in_float64():
     loss = MILLoss()
-    loss.set_class_weights({"state": torch.linspace(0.5, 2, 7)})
+    loss.set_class_weights({"state": torch.linspace(0.5, 2, 3)})
     pooled, logits, members, targets, has = batch(dtype=torch.float64, b=2)
 
     def f(window_logits, attention):
@@ -199,12 +202,12 @@ def test_gpu_matches_cpu():
 
 def test_class_weights_are_saved_and_the_distances_are_not():
     loss = MILLoss()
-    loss.set_class_weights({"state": torch.arange(1.0, 8.0)})
+    loss.set_class_weights({"state": torch.arange(1.0, 4.0)})
     state = loss.state_dict()
     assert sorted(state) == ["class_weights_sleep", "class_weights_state", "class_weights_tremor"]
     fresh = MILLoss()
     fresh.load_state_dict(state)
-    assert torch.equal(fresh.class_weights("state"), torch.arange(1.0, 8.0))
+    assert torch.equal(fresh.class_weights("state"), torch.arange(1.0, 4.0))
 
 
 def test_refuses_bad_settings_and_inputs():
@@ -215,7 +218,7 @@ def test_refuses_bad_settings_and_inputs():
             MILLoss(**kw)
     loss = MILLoss()
     for w, match in (({"mood": [1.0]}, "unknown target"), ({"sleep": [1.0, 0.0]}, "2 positive"),
-                     ({"state": [1.0] * 6}, "7 positive")):
+                     ({"state": [1.0] * 7}, "3 positive")):
         with pytest.raises(ConfigError, match=match):
             loss.set_class_weights(w)
     for counts, kw, match in (([[1, 2]], {}, "counts"), ([1, -2], {}, "counts"), ([1, 2], {"power": -1}, "power"),

@@ -5,6 +5,7 @@ on its own, as the Airflow DAG runs them). Import the fixtures into a test modul
 """
 
 import datetime as dt
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,8 @@ from model_pipeline.models import registry
 from model_pipeline.steps import train
 from tests.helpers import make_config
 from tests.steps.fake_models import pipeline_config
+
+LEDD_TABLE = Path(__file__).resolve().parents[2] / "Data_Pipeline" / "config" / "ledd.yaml"
 
 # The MLflow runs a whole run makes under model_pipeline, in order (register comes last, when it releases).
 # These are the names the step classes give their tracker runs (select_model, compare_production), not
@@ -27,8 +30,13 @@ RULES = [{"metric": "cv/state_now/off_auc", "must_improve": True},
 
 @pytest.fixture(autouse=True)
 def fake_family(monkeypatch):
-    """Register the fake family under the name its candidates use, so the steps build it like a real one."""
+    """Register the fake family under the name its candidates use, so the steps build it like a real one.
+
+    It reads features, which the engine can't give a model, so selection would leave it out
+    (registry.servable). These tests are about the run, not the engine: here it can."""
     monkeypatch.setitem(registry.FAMILIES, "fake_hourly", "tests.steps.fake_models:HourlyLogistic")
+    from tests.steps.fake_models import HourlyLogistic
+    monkeypatch.setattr(registry, "ENGINE_NEEDS", tuple(registry.ENGINE_NEEDS) + HourlyLogistic.needs)
 
 
 @pytest.fixture(autouse=True)
@@ -62,4 +70,6 @@ def run_config(tmp_path):
                          **sections)
     config["validation_gate"]["min"] = {"cv/state_now/off_auc": 0.5}   # replaced, not merged into
     config["train"].update(use_tuned=False, charts={"enabled": False})  # nothing tuned here
+    # The fake family reads events, so export ships the real LEDD table with it (steps/export.py).
+    config["resolved_paths"]["ledd_table"] = LEDD_TABLE
     return config

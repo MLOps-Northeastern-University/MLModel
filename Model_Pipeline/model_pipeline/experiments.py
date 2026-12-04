@@ -39,7 +39,7 @@ from typing import Dict, List, Mapping, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from model_pipeline.core.metrics import label_scores, mean_scores
+from model_pipeline.core.metrics import OVERALL, label_scores, mean_scores, rank_scores
 from model_pipeline.core.targets import HOUR_INDEX, PARTICIPANT, get_target, parse_label
 from model_pipeline.utils.file_io import write_json
 from model_pipeline.utils.logging_setup import get_logger
@@ -121,8 +121,11 @@ def fresh(template, overrides=None):
 
 
 def candidate_fingerprint(template) -> str:
-    """Names a candidate's configuration: family, targets, horizons and every setting."""
-    text = json.dumps({"family": template.family, "targets": list(template.targets),
+    """Names a candidate's configuration: family, targets (with their classes), horizons and every
+    setting. The classes are in it so settings tuned for other classes (the 7 kinesia scores, before
+    the state became 3 classes) are never reused: read_tuned skips them and tuning starts again."""
+    classes = {t: list(get_target(t).classes) for t in template.targets}
+    text = json.dumps({"family": template.family, "targets": list(template.targets), "classes": classes,
                        "horizons": list(template.horizons), "params": template.params}, sort_keys=True, default=str)
     return hashlib.blake2b(text.encode("utf-8"), digest_size=8).hexdigest()
 
@@ -226,7 +229,13 @@ def concat(parts) -> Dict[str, pd.DataFrame]:
 
 
 def named(split, scores, suffix="") -> Dict[str, float]:
-    """{label: {metric: v}} as tracker names, {split}/{label}/{metric}{suffix}, leaving out NaN."""
+    """{label: {metric: v}} as tracker names, {split}/{label}/{metric}{suffix}, leaving out NaN.
+
+    Scores (no suffix) also get the ranking score, {split}/overall/rank_score with its state_score and
+    tremor_score (core/metrics.rank_scores), from the same split's scores.
+    """
+    if not suffix and OVERALL not in scores:
+        scores = {**scores, OVERALL: rank_scores(scores)}
     return {f"{split}/{label}/{metric}{suffix}": v for label, s in scores.items() for metric, v in s.items()
             if isinstance(v, (int, float)) and math.isfinite(v)}
 
@@ -293,7 +302,7 @@ def write_tuned(folder, entries: Mapping[str, Mapping]) -> Path:
     return write_json(current, path)
 
 
-def read_tuned(folder, models, split, fingerprint) -> Dict[str, Dict]:
+def read_tuned(folder, models, split, fingerprint=None) -> Dict[str, Dict]:
     """{candidate: its entry} for the candidates in the file, checked against what they were tuned on.
 
     An entry holds "params" (the settings to merge over the candidate's config) and where they came
@@ -305,6 +314,9 @@ def read_tuned(folder, models, split, fingerprint) -> Dict[str, Dict]:
     - Tuned on another config of the candidate: skipped, with a warning, so the candidate trains with
       its config. The old settings could undo the change (a tuned setting the new config sets too).
     - No file: nothing is tuned yet, so every candidate trains with its config, with a warning.
+
+    fingerprint is the data's (load_development); None doesn't compare the data, for a step that
+    rebuilds the candidates without loading them as train does (bias's mitigation).
     """
     path = Path(folder) / TUNED_FILE
     if not path.exists():
@@ -322,8 +334,8 @@ def read_tuned(folder, models, split, fingerprint) -> Dict[str, Dict]:
                            "settings (tune again with --tune)", name,
                            extra={"event": "tuned_skipped", "candidate": name})
             continue
-        stale = [what for what, now in (("split", split.hash), ("data", fingerprint))
-                 if entry.get(f"{what}_hash") != now]
+        compared = (("split", split.hash),) + ((("data", fingerprint),) if fingerprint is not None else ())
+        stale = [what for what, now in compared if entry.get(f"{what}_hash") != now]
         if stale:
             logger.warning("%s reuses settings tuned on a different %s (tuned %s; tune again with --tune)",
                            name, " and ".join(stale), entry.get("tuned_at"),

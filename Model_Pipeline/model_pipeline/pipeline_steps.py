@@ -35,7 +35,7 @@ from model_pipeline.steps.compare_production import CompareProduction
 from model_pipeline.steps.evaluate import EvaluateModel
 from model_pipeline.steps.explain import ExplainModels
 from model_pipeline.steps.export import ExportModel
-from model_pipeline.steps.register import RegisterModel, active_metrics
+from model_pipeline.steps.register import RegisterModel, active_metrics, active_split
 from model_pipeline.steps.select import SelectModel
 from model_pipeline.steps.train import TrainModels
 from model_pipeline.steps.tune import TuneModels
@@ -94,6 +94,36 @@ def training_stats(cfg, split, data=None):
 P_OFF_BANDS = 10
 
 
+def prediction_references(cfg, name):
+    """prediction_reference for each output the Backend checks for drift: P(OFF) and P(dyskinetic) if
+    awake (the state's classes) and P(any tremor) (1 - P(no tremor)). {output: reference}, leaving out
+    an output this candidate has no predictions for."""
+    out = {}
+    for output, label, classes in (("p_off", "state_now", list(STATE_GROUPS["off"])),
+                                   ("p_dyskinetic", "state_now", list(STATE_GROUPS["dyskinetic"])),
+                                   ("p_any_tremor", "tremor_now", [1, 2])):
+        reference = output_reference(cfg, name, output, label, classes)
+        if reference is not None:
+            out[output] = reference
+    return out
+
+
+def output_reference(cfg, name, output, label, class_indices):
+    """How often the candidate gave each band of one output (the sum of some classes' probabilities) on
+    its out-of-fold development hours with a worn window. Counts of hours only. None without predictions."""
+    table = read_predictions(artifacts(cfg) / "predictions", [label]).get(label)
+    if table is None:
+        return None
+    rows = table[(table["model"] == name) & (table["fold"] != "test") & table["worn"]]
+    if rows.empty:
+        return None
+    classes = list(get_target(label.rsplit("_", 1)[0] if label.endswith("_now") else label).classes)
+    values = rows[[classes[i] for i in class_indices]].sum(axis=1).to_numpy()
+    counts, edges = np.histogram(values, bins=P_OFF_BANDS, range=(0.0, 1.0))
+    return {"output": output, "label": label, "hours": int(len(values)),
+            "bands": [round(float(e), 2) for e in edges], "counts": [int(c) for c in counts]}
+
+
 def prediction_reference(cfg, name):
     """How often the candidate said each P(OFF) band on its out-of-fold development hours with a worn
     window: what the Backend's drift check compares the live hours with (prediction drift, PSI).
@@ -111,7 +141,7 @@ def prediction_reference(cfg, name):
     rows = table[(table["model"] == name) & (table["fold"] != "test") & table["worn"]]
     if rows.empty:
         return None
-    # P(OFF) is the sum of the three akinesia classes, kinesia scores -3 to -1 (core/targets.STATE_GROUPS).
+    # P(OFF) is the state output's OFF class (core/targets.STATE_GROUPS).
     classes = list(get_target("state").classes)
     p_off = rows[[classes[i] for i in STATE_GROUPS["off"]]].sum(axis=1).to_numpy()
     # np.histogram's last band is closed, so a P(OFF) of exactly 1.0 is counted in 0.9-1 rather than lost.
@@ -162,7 +192,9 @@ def compare(cfg, tracker, data=None, split=None):
     # the gate compares with the version active in the registry register writes to. Before the first release
     # active_metrics is None, and CompareProduction lets the model through as the first one.
     family_dir = RegisterModel(cfg, tracker).family_dir
-    CompareProduction(cfg, tracker).run(read_chosen(cfg)["metrics"], active_metrics(family_dir))
+    chosen = read_chosen(cfg)
+    CompareProduction(cfg, tracker).run(chosen["metrics"], active_metrics(family_dir),
+                                        new_split=chosen.get("split_hash"), production_split=active_split(family_dir))
 
 
 def export(cfg, tracker, data=None, split=None):
@@ -171,6 +203,9 @@ def export(cfg, tracker, data=None, split=None):
     stats = training_stats(cfg, split or read_split(cfg), data)
     # The Backend's drift check compares live P(OFF) with this (stats.json in the bundle).
     stats["prediction_reference"] = prediction_reference(cfg, chosen["name"])
+    # And one per output the drift check watches (P(OFF), P(dyskinetic), P(any tremor)): any of them
+    # drifting asks for a retrain (Backend app/scoring/drift.py).
+    stats["prediction_references"] = prediction_references(cfg, chosen["name"])
     # The engine checks it gives these same numbers before serving the release (steps/reference.py). The saved
     # model is loaded as the engine will load it, not taken from train's memory, so the check covers save/load.
     # A model the engine can't serve (it needs more than windows) gets none: the engine refuses it anyway.

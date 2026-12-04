@@ -56,7 +56,7 @@ def test_every_candidate_is_cross_validated_refit_and_tracked(tmp_path):
         assert [c.name for c in tracker.children(run.run_id)] == ["seed-0-fold-1", "seed-0-fold-2", "seed-0-fold-3",
                                                                   "final"]
         fold = tracker.children(run.run_id)[0]
-        assert 0 <= fold.latest("val/state_now/off_auc_within") <= 1 and fold.latest("run/fit_s") > 0
+        assert 0 <= fold.latest("val/state_now/off_auc_per_patient") <= 1 and fold.latest("run/fit_s") > 0
         assert r["metrics"]["cv/state_now/off_auc"] > 0.9                # the synthetic movement shows the state
         assert "cv/state_now/off_auc_fold_sd" in run.metrics and "cv/state_now/off_auc_no_dbs" in r["metrics"]
         assert not any(k.startswith("test/") for k in r["metrics"])
@@ -75,10 +75,8 @@ def test_the_predictions_files_hold_every_validation_hour_and_never_the_test_pat
     assert set(state.participant_id) == set("ABCDEF") and len(state) == 6 * 10
     assert set(state.fold.astype(str)) == {"1", "2", "3"} and set(state.model) == {"window_logistic"}
     assert (~state.worn).sum() == 6                                       # hour 4 of each patient is unworn
-    assert list(state.columns[-7:]) == ["severe_akinesia", "discomforting_akinesia", "slight_akinesia",
-                                        "good_kinesia", "slight_dyskinesia", "discomforting_dyskinesia",
-                                        "severe_dyskinesia"]
-    np.testing.assert_allclose(state.iloc[:, -7:].sum(axis=1), 1)
+    assert list(state.columns[-3:]) == ["off", "on", "dyskinetic"]
+    np.testing.assert_allclose(state.iloc[:, -3:].sum(axis=1), 1)
     assert {p.name for p in (tmp_path / "predictions").iterdir()} == {
         f"{t}_{h}.csv" for t in ("sleep", "state", "tremor") for h in ("now", "next_hour")}
 
@@ -125,8 +123,8 @@ def test_a_candidate_without_pretraining_logs_no_pretraining(tmp_path):
 
 
 def _best(fold_run):
-    """The best epoch of a fold, from its curve: where the within-patient AUC first peaked."""
-    curve = fold_run.metrics["run/diary_within_auc"]
+    """The best epoch of a fold, from its curve: where the ranking score first peaked."""
+    curve = fold_run.metrics["run/diary_rank_score"]
     values = [v for _, v in curve]
     return curve[int(np.nanargmax(values))][0]
 
@@ -256,8 +254,8 @@ def test_the_leakage_check_judges_only_its_targets(tmp_path, monkeypatch):
     from model_pipeline.steps import train as train_module
 
     def scores(_):        # the shuffled-label model: sleep far from chance, state and tremor at chance
-        return {"sleep_now": {"asleep_auc": 0.75, "asleep_auc_within": 0.78},
-                "state_now": {"off_auc": 0.51, "off_auc_within": 0.49},
+        return {"sleep_now": {"asleep_auc": 0.75, "asleep_auc_per_patient": 0.78},
+                "state_now": {"off_auc": 0.51, "off_auc_per_patient": 0.49},
                 "tremor_now": {"any_tremor_auc": 0.52}}
 
     monkeypatch.setattr(train_module, "score", scores)
@@ -266,8 +264,8 @@ def test_the_leakage_check_judges_only_its_targets(tmp_path, monkeypatch):
         TrainModels(cfg, MemoryTracker()).run(data(), SPLIT)
     cfg["train"]["leakage_check"]["targets"] = ["state", "tremor"]
     TrainModels(cfg, MemoryTracker()).run(data(), SPLIT)                     # sleep isn't judged: it passes
-    monkeypatch.setattr(train_module, "score", lambda _: {"state_now": {"off_auc_within": 0.7}})
-    with pytest.raises(GateError, match="state_now/off_auc_within 0.700"):
+    monkeypatch.setattr(train_module, "score", lambda _: {"state_now": {"off_auc_per_patient": 0.7}})
+    with pytest.raises(GateError, match="state_now/off_auc_per_patient 0.700"):
         TrainModels(cfg, MemoryTracker()).run(data(), SPLIT)
 
 
@@ -281,16 +279,17 @@ def test_the_leakage_check_refuses_unknown_targets(tmp_path):
 def test_within_only_judges_only_the_within_patient_aucs(tmp_path, monkeypatch):
     from model_pipeline.steps import train as train_module
 
-    def scores(_):        # pooled AUC far from chance (patients differ), within-patient at chance
-        return {"state_now": {"off_auc": 0.36, "off_auc_within": 0.51}, "tremor_now": {"any_tremor_auc_within": 0.48}}
+    def scores(_):        # pooled AUC far from chance (patients differ), per-patient at chance
+        return {"state_now": {"off_auc": 0.36, "off_auc_per_patient": 0.51},
+                "tremor_now": {"any_tremor_auc_per_patient": 0.48}}
 
     monkeypatch.setattr(train_module, "score", scores)
     cfg = config(tmp_path, max_auc=0.6)
     cfg["train"]["leakage_check"]["targets"] = ["state", "tremor"]
     with pytest.raises(GateError, match="state_now/off_auc 0.360"):           # pooled judged: it stops
         TrainModels(cfg, MemoryTracker()).run(data(), SPLIT)
-    cfg["train"]["leakage_check"]["within_only"] = True
+    cfg["train"]["leakage_check"]["per_patient_only"] = True
     TrainModels(cfg, MemoryTracker()).run(data(), SPLIT)                     # within only: it passes
-    monkeypatch.setattr(train_module, "score", lambda _: {"state_now": {"off_auc_within": 0.7}})
-    with pytest.raises(GateError, match="state_now/off_auc_within 0.700"):  # a within-patient leak still stops it
+    monkeypatch.setattr(train_module, "score", lambda _: {"state_now": {"off_auc_per_patient": 0.7}})
+    with pytest.raises(GateError, match="state_now/off_auc_per_patient 0.700"):  # a per-patient leak still stops it
         TrainModels(cfg, MemoryTracker()).run(data(), SPLIT)

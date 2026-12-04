@@ -10,7 +10,7 @@ from model_pipeline.core.data import Dataset, Windows, WindowSpec
 from model_pipeline.core.errors import ConfigError, ModelError
 from model_pipeline.core.model import Predictions
 from model_pipeline.models.motor_causal_transformer import harnet as harnet_module
-from model_pipeline.models.motor_causal_transformer.model import MotorCausalTransformer
+from model_pipeline.models.motor_causal_transformer.model import MotorCausalTransformer, held_back
 
 H = 3600
 SPEC = WindowSpec(version=1, seconds=10, rate_hz=30, axes=3)
@@ -48,9 +48,9 @@ def dataset(pids=("A", "B", "C"), n_hours=10, seed=0):
     windows, hours, labels = {}, [], []
     for pid in pids:
         t = np.arange(0, n_hours * H, 120.0)
-        states = rng.choice([0.0, 3.0], n_hours)
+        states = rng.choice([0.0, 1.0], n_hours)   # OFF and ON
         signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // H).astype(int)][:, None, None] * 0.2
+        signal += states[(t // H).astype(int)][:, None, None] * 0.6   # ON hours move 0.6 more than OFF
         windows[pid] = Windows(t, (t // H) != 4, signal)
         for h in range(n_hours):
             hours.append({"participant_id": pid, "hour_index": h})
@@ -162,7 +162,7 @@ def test_without_validation_it_trains_final_epochs():
 def test_params_blocks_merge_into_their_defaults_and_bad_ones_are_refused():
     m = MotorCausalTransformer(["state"], params={"diary": {"lr": 1e-3}}, spec=SPEC)
     assert m.params["diary"]["lr"] == 1e-3 and m.params["diary"]["max_epochs"] == 15
-    assert m.params["pretrain"]["epochs"] == 20 and m.params["score_past_h"] == 8
+    assert m.params["pretrain"]["epochs"] == 20 and m.params["score_past_h"] == 2
     for params, match in (({"diary": {"lr2": 1}}, "diary settings"), ({"network": {"width": 3}}, "unexpected"),
                           ({"score_past_h": -1}, "score_past_h"), ({"final_epochs": 0}, "final_epochs"),
                           ({"network": {"heads": {"horizons": ["now"]}}}, "horizons"), ({"nope": 1}, "no setting")):
@@ -255,3 +255,22 @@ def test_a_saved_model_refuses_settings_that_disagree_about_the_baseline(tmp_pat
     manifest.write_text(json.dumps(info), encoding="utf-8")
     with pytest.raises(ModelError, match="baseline"):
         MotorCausalTransformer.load(tmp_path / "m")
+
+
+def test_the_epoch_is_chosen_on_training_patients_held_back_never_on_val():
+    data = dataset(pids=("A", "B", "C", "D", "E", "F"))
+    model = MotorCausalTransformer(["state", "tremor"], ["now"], params={**TINY, "pretrain": {"epochs": 0}}, spec=SPEC)
+    model.fit(data.subset(["A", "B", "C", "D", "E"]), val=data.subset(["F"]), seed=0)
+    r = model.training_result
+    assert len(r["held_back"]) == 2 and set(r["held_back"]) <= {"A", "B", "C", "D", "E"}
+    assert all("rank_score" in line for line in r["history"]["diary"])
+
+
+def test_held_back_is_seeded_and_needs_enough_patients():
+    recs = {p: object() for p in "ABCDEFGHIJ"}
+    learn, choose = held_back(recs, 0.2, seed=3)
+    assert len(choose) == 2 and set(learn) | set(choose) == set(recs) and not set(learn) & set(choose)
+    assert held_back(recs, 0.2, seed=3)[1].keys() == choose.keys()
+    few = {p: object() for p in "ABC"}
+    assert held_back(few, 0.2, seed=0) == (few, None)
+    assert held_back(recs, 0.0, seed=0) == (recs, None)

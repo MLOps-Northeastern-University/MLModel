@@ -23,7 +23,8 @@ Event fields, 0 except where something happened:
     ledd           the dose's LEDD / ledd_scale; doses marking the same window add up
     on_time, late, none_logged    the dose's source, one-hot; the least trustworthy if several
     check_in       1 on the window where the patient answered a check-in
-    kinesia        the answer's kinesia score / 3 (-1 to +1)
+    kinesia        the answer's waking state, the kinesia score's sign: -1 OFF, 0 ON, +1 dyskinetic
+                   (the model predicts the broad state, so its input is the same: core/targets.py)
     tremor         the answer's tremor score / 2 (0 to 1)
 
 The dose and check_in flags tell "nothing happened" apart from "a check-in answering 0".
@@ -78,7 +79,7 @@ _F = {name: i for i, name in enumerate(EVENT_FIELDS)}
 if tuple(DOSE_SOURCES) != EVENT_FIELDS[2:5]:
     raise ImportError(f"the source fields {EVENT_FIELDS[2:5]} must follow core.data.DOSE_SOURCES {DOSE_SOURCES}")
 _SOURCE_RANK = {source: rank for rank, source in enumerate(DOSE_SOURCES)}
-KINESIA_SCALE, TREMOR_SCALE = 3.0, 2.0   # the largest scores, so answers land in -1..1 and 0..1
+TREMOR_SCALE = 2.0   # the largest tremor score, so answers land in 0..1
 
 
 @dataclass(frozen=True)
@@ -198,9 +199,9 @@ def _mark(fields, at, kinesia, tremor):
     """Mark check-ins in place: the flag, and each answer scaled. Two on one token: for each question, the
     later answer wins (a later check-in that answers only tremor keeps the earlier kinesia answer)."""
     fields[at, _F["check_in"]] = 1.0
-    for score, field, scale in ((kinesia, "kinesia", KINESIA_SCALE), (tremor, "tremor", TREMOR_SCALE)):
+    for score, field in ((np.sign(kinesia), "kinesia"), (tremor / TREMOR_SCALE, "tremor")):
         answered = ~np.isnan(score)
-        fields[at[answered], _F[field]] = score[answered] / scale
+        fields[at[answered], _F[field]] = score[answered]
 
 
 def patient_fields(more_affected_side, dbs) -> np.ndarray:

@@ -15,15 +15,16 @@ own random numbers, so measuring never changes the training.
 Step 2, the diary step. The pretrained parts are frozen (no dropout either, network.py), and the
 heads and pooling learn the diary's answers. The heads start at the training hours' class mix,
 and the loss weighs classes by their rarity (balanced, capped). With validation patients it keeps
-the epoch with the best within-patient score (select_by: the mean of OFF, dyskinetic and any-tremor
-AUC, or one of them) and stops after `patience` epochs without a better
+the epoch with the best score (select_by: the ranking score every model is ranked by,
+core/metrics.rank_scores, or one per-patient AUC) and stops after `patience` epochs without a better
 one. Without them (the final fit), it trains a fixed number of epochs, chosen by cross-validation.
+The validation patients here are held back from the training patients (model.py), never the
+patients the fit is then scored on.
 
 Validation scores every answered hour on its own, with exactly L hours of past in front of it,
-for each L in past_hours (1, 2, 4 and 8 h), and averages over the Ls. That is the "mean
-within-patient AUC": the mean of OFF, dyskinetic and any-tremor AUC, each worked out within every
-patient and averaged over patients. This is immune to patients' different base rates. Validation
-has no simulated check-ins unless asked.
+for each L in past_hours (2 h by default), and averages over the Ls: the same scores as
+core/metrics.label_scores, so the epoch is chosen the way the models are ranked. Validation has no
+simulated check-ins unless asked.
 
 Defaults are the final recipe's (pretraining run 181900, diary run 183136), except for three
 choices made since, which need validating:
@@ -47,10 +48,9 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import roc_auc_score
 
 from model_pipeline.core.errors import ConfigError, ModelError
-from model_pipeline.core.targets import STATE_GROUPS
+from model_pipeline.core.metrics import label_scores, rank_scores
 from model_pipeline.models.motor_causal_transformer.data import (
     HOUR, Recording, answered_hours, batches, collate, make_example, tile_chunks)
 from model_pipeline.models.motor_causal_transformer.heads import TARGET_CLASSES
@@ -104,13 +104,14 @@ class DiarySettings:
     class_weight_cap: float = 10.0
     learn: Tuple[str, ...] = ("heads", "pooling")
     keep_dropout: bool = False       # frozen parts' dropout on, as the prototype had it
-    eval_past_h: Tuple[int, ...] = (1, 2, 4, 8)
+    eval_past_h: Tuple[int, ...] = (2,)
     eval_batch: int = 16
     amp: bool = True
-    # The validation score that picks the epoch kept and drives early stopping: the mean within-patient
-    # AUC, or one question's. OFF alone keeps the epoch best at OFF, which the mean can trade away for
-    # dyskinetic or tremor.
-    select_by: str = "within_auc"
+    # The validation score that picks the epoch kept and drives early stopping: the ranking score
+    # (core/metrics.rank_scores), the mean per-patient AUC, or one question's per-patient AUC.
+    select_by: str = "rank_score"
+    # The share of the training patients held back to choose the epoch (model.py), at least 2 of them.
+    held_back: float = 0.2
 
     def __post_init__(self):
         if self.select_by not in SELECT_BY:
@@ -126,7 +127,8 @@ class DiarySettings:
             raise ConfigError(f"eval_past_h must be whole hours of 0 or more, not {list(self.eval_past_h)}")
 
 
-SELECT_BY = ("within_auc", "off_auc_within", "dyskinetic_auc_within", "tremor_any_auc_within")
+SELECT_BY = ("rank_score", "mean_auc_per_patient", "off_auc_per_patient", "dyskinetic_auc_per_patient",
+             "any_tremor_auc_per_patient")
 
 
 def _check(settings):
@@ -141,6 +143,8 @@ def _check(settings):
             raise ConfigError(f"{name} must be a number of 0 or more, not {value!r}")
     if getattr(settings, "lr", 1) <= 0:
         raise ConfigError("lr must be above 0")
+    if not 0 <= getattr(settings, "held_back", 0) < 1:
+        raise ConfigError(f"held_back must be a share from 0 to below 1, not {settings.held_back!r}")
 
 
 # ---- step 1 ------------------------------------------------------------------------------------
@@ -336,7 +340,7 @@ def train_diary(net: MotorNetwork, train: Dict[str, Recording], val: Optional[Di
         line = {"epoch": epoch, "train_loss": torch.stack(losses).mean().item() if losses else float("nan")}
         if val:
             rows = score_hours(net, val, settings.eval_past_h, device, settings.eval_batch, amp=settings.amp)
-            line.update(within_scores(rows))
+            line.update(epoch_scores(rows))
             score = line[settings.select_by]
             if math.isfinite(score) and not score <= result.best_score:     # NaN best: anything finite wins
                 result.best_epoch, result.best_score = epoch, score
@@ -406,37 +410,39 @@ def score_hours(net: MotorNetwork, recordings: Dict[str, Recording], past_hours:
     return pd.DataFrame(rows)
 
 
-def within_scores(rows: pd.DataFrame, horizon: str = "now") -> Dict[str, float]:
-    """The within-patient AUCs, each averaged over the past lengths, and their mean (within_auc)."""
+def epoch_scores(rows: pd.DataFrame, horizon: str = "now") -> Dict[str, float]:
+    """An epoch's validation scores, each averaged over the past lengths: the per-patient AUCs, the
+    balanced accuracies, the ranking score (rank_score, with state_score and tremor_score) and the
+    mean of the three AUCs (mean_auc_per_patient). The same scores as core/metrics, from the same code.
+    """
+    keys = ("off_auc_per_patient", "dyskinetic_auc_per_patient", "any_tremor_auc_per_patient",
+            "state_balanced_accuracy", "tremor_balanced_accuracy", "state_score", "tremor_score", "rank_score",
+            "mean_auc_per_patient")
     if rows.empty:
-        return {"off_auc_within": math.nan, "dyskinetic_auc_within": math.nan,
-                "tremor_any_auc_within": math.nan, "within_auc": math.nan}
+        return {k: math.nan for k in keys}
     per_past = []
     for _, r in rows.groupby("past_h"):
-        state = r[r[f"state_{horizon}_y"].notna()]
-        tremor = r[r[f"tremor_{horizon}_y"].notna()]
-        p_state = np.stack(state[f"state_{horizon}_p"]) if len(state) else np.zeros((0, 7))
-        p_tremor = np.stack(tremor[f"tremor_{horizon}_p"]) if len(tremor) else np.zeros((0, 3))
-        y_state, y_tremor = state[f"state_{horizon}_y"].to_numpy(int), tremor[f"tremor_{horizon}_y"].to_numpy(int)
-        off, dys = list(STATE_GROUPS["off"]), list(STATE_GROUPS["dyskinetic"])
-        per_past.append({
-            "off_auc_within": _auc_within(state["participant_id"], np.isin(y_state, off), p_state[:, off].sum(1)),
-            "dyskinetic_auc_within": _auc_within(state["participant_id"], np.isin(y_state, dys),
-                                                 p_state[:, dys].sum(1)),
-            "tremor_any_auc_within": _auc_within(tremor["participant_id"], y_tremor >= 1, p_tremor[:, 1:].sum(1)),
-        })
-    out = {k: float(np.nanmean([m[k] for m in per_past])) if any(np.isfinite(m[k]) for m in per_past)
-           else math.nan for k in per_past[0]}
-    finite = [v for v in out.values() if math.isfinite(v)]
-    out["within_auc"] = float(np.mean(finite)) if finite else math.nan
-    return out
-
-
-def _auc_within(pids, y, p):
-    """The mean of each patient's own AUC, over patients with both classes (NaN if none has)."""
-    frame = pd.DataFrame({"pid": np.asarray(pids), "y": np.asarray(y, bool), "p": np.asarray(p, float)})
-    aucs = [roc_auc_score(g.y, g.p) for _, g in frame.groupby("pid") if 0 < g.y.sum() < len(g)]
-    return float(np.mean(aucs)) if aucs else math.nan
+        scores = {}
+        for target in ("state", "tremor"):
+            label = f"{target}_{horizon}"
+            answered = r[r[f"{label}_y"].notna()]
+            if len(answered):
+                scores[f"{target}_now"] = label_scores(label, answered[f"{label}_y"].to_numpy(float),
+                                                       np.stack(answered[f"{label}_p"]),
+                                                       answered["participant_id"].to_numpy())
+        state, tremor = scores.get("state_now", {}), scores.get("tremor_now", {})
+        line = {"off_auc_per_patient": state.get("off_auc_per_patient", math.nan),
+                "dyskinetic_auc_per_patient": state.get("dyskinetic_auc_per_patient", math.nan),
+                "any_tremor_auc_per_patient": tremor.get("any_tremor_auc_per_patient", math.nan),
+                "state_balanced_accuracy": state.get("balanced_accuracy", math.nan),
+                "tremor_balanced_accuracy": tremor.get("balanced_accuracy", math.nan)}
+        line.update({k: math.nan for k in ("state_score", "tremor_score", "rank_score")})
+        line.update(rank_scores(scores, every_part=False))
+        aucs = [line[k] for k in keys[:3] if math.isfinite(line[k])]
+        line["mean_auc_per_patient"] = float(np.mean(aucs)) if aucs else math.nan
+        per_past.append(line)
+    return {k: float(np.nanmean([m[k] for m in per_past])) if any(math.isfinite(m[k]) for m in per_past)
+            else math.nan for k in keys}
 
 
 # ---- helpers -----------------------------------------------------------------------------------
@@ -494,4 +500,4 @@ def _describe(line: dict) -> str:
 
 
 __all__ = ["DiaryResult", "DiarySettings", "PretrainSettings", "class_counts", "prefetch", "pretrain",
-           "score_hours", "train_diary", "within_scores"]
+           "score_hours", "train_diary", "epoch_scores"]

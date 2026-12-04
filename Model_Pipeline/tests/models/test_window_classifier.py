@@ -40,15 +40,15 @@ def environment(tmp_path, monkeypatch):
 
 
 def dataset(pids=("A", "B", "C", "D"), n_hours=10, seed=0):
-    """Windows every 2 min (30 an hour), none worn in hour 4; the movement follows the state (OFF or good)."""
+    """Windows every 2 min (30 an hour), none worn in hour 4; the movement follows the state (OFF or ON)."""
     rng = np.random.default_rng(seed)
     windows, hours, labels = {}, [], []
     for pid in pids:
         t = np.arange(0, n_hours * H, 120.0)
-        states = np.tile([0.0, 3.0], n_hours // 2)
+        states = np.tile([0.0, 1.0], n_hours // 2)   # OFF and ON (core/targets.STATE_CLASSES)
         rng.shuffle(states)
         signal = rng.normal(size=(len(t), 3, 300)).astype(np.float32) * 0.1
-        signal += states[(t // H).astype(int)][:, None, None] * 0.2
+        signal += states[(t // H).astype(int)][:, None, None] * 0.6   # ON hours move 0.6 more than OFF
         windows[pid] = Windows(t, (t // H) != UNWORN_HOUR, signal)
         for h in range(n_hours):
             hours.append({"participant_id": pid, "hour_index": h})
@@ -75,7 +75,7 @@ def test_learns_the_state_and_follows_the_contract_on_new_patients(family, param
     p_off = out.p_state("state_now", "off")
     state = data.subset(["D"]).labels["state_now"].to_numpy()
     worn = out.hours.hour_index.to_numpy() != UNWORN_HOUR
-    assert p_off[worn & (state == 0)].min() > p_off[worn & (state == 3)].max()
+    assert p_off[worn & (state == 0)].min() > p_off[worn & (state == 1)].max()
 
 
 @pytest.mark.parametrize("family, params", FAMILIES)
@@ -232,3 +232,24 @@ def test_a_model_without_the_patient_baseline_keeps_nothing():
     assert model.baseline_sums("D", data.windows["D"]) is None
     with pytest.raises(Exception, match="fitted"):
         WindowLogistic(["state"], spec=SPEC).baseline_sums("D", data.windows["D"])
+
+
+@pytest.mark.parametrize("family, params", FAMILIES)
+def test_raw_targets_read_the_features_without_the_baseline_and_the_rest_keep_it(tmp_path, family, params):
+    data = dataset()
+    baseline = {"mode": "rolling", "window_h": 4, "warmup_h": 1}
+    mixed, _ = fitted(family, {**params, "baseline": baseline, "raw_targets": ["tremor"]}, data)
+    with_baseline, _ = fitted(family, {**params, "baseline": baseline}, data)
+    plain, _ = fitted(family, params, data)
+    out, base, raw = mixed.predict(data), with_baseline.predict(data), plain.predict(data)
+    # Tremor as without the baseline, everything else as with it.
+    np.testing.assert_allclose(out.probs["tremor_now"], raw.probs["tremor_now"])
+    np.testing.assert_allclose(out.probs["state_now"], base.probs["state_now"])
+    mixed.save(tmp_path / "m")
+    loaded = family.load(tmp_path / "m")
+    np.testing.assert_array_equal(out.probs["tremor_now"], loaded.predict(data).probs["tremor_now"])
+
+
+def test_raw_targets_must_be_the_models_targets():
+    with pytest.raises(ConfigError, match="raw_targets"):
+        WindowLogistic(["state"], params={"raw_targets": ["tremor"]}, spec=SPEC)

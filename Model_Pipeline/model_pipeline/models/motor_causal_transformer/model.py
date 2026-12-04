@@ -14,25 +14,28 @@ labels, so it reads every hour's movement as it is:
     1. harnet10's features for every worn window, computed once and cached (harnet.py)
     2. the movement encoder's standardisation, from the training windows
     3. pretraining: predict the movement ahead (training.pretrain)
-    4. the diary step: heads and pooling, with val for early stopping, or a fixed number of
-       epochs (params "final_epochs", from cross-validation) without it (training.train_diary)
+    4. the diary step: heads and pooling (training.train_diary). It keeps the epoch that scores best
+       on some training patients held back from it (diary.held_back, 20%), never on val: val is the
+       patients the fit is scored on, so choosing by them would flatter the model. With
+       "final_epochs" (the final fit, from cross-validation) it trains that many epochs on everyone.
+       val is only measured during pretraining (its val/ skill, a log; nothing is chosen by it).
 
 Step 3 is most of a fit's time and doesn't depend on the diary step's settings, so its result is
 cached (pretrained_cache.py): a fit with the same pretraining (same patients, data, settings, seed,
 code and device) loads the body instead, and goes on exactly as if it had pretrained. That makes
 tuning the diary step's settings, and rerunning train, about 2 to 3 times faster.
 
-predict scores each diary hour with exactly score_past_h hours of past in front of it (8 h,
-the longest validation tested). An hour's windows get their probabilities from that pass, and
-the hour gets its pooled prediction. An hour with no worn windows has nothing to score, so it
-gets the training hours' class mix, and the count is logged.
+predict scores each diary hour with exactly score_past_h hours of past in front of it (2 h:
+longer past didn't score better in cross-validation, and costs more). An hour's windows get their
+probabilities from that pass, and the hour gets its pooled prediction. An hour with no worn windows has
+nothing to score, so it gets the training hours' class mix, and the count is logged.
 
 Settings (params), each block passed to its part:
     network       MotorNetwork's settings (network.py)
     pretrain      PretrainSettings (training.py); epochs 0 skips pretraining
     diary         DiarySettings (training.py)
     dose_span_s   how long a dose stays marked (1,800 s)
-    score_past_h  hours of past each scored hour sees (8)
+    score_past_h  hours of past each scored hour sees (2)
     final_epochs  diary epochs without validation (None: diary.max_epochs)
     baseline      each patient's features relative to their own past (models/patient_baseline.py):
                   {"mode": "none" | "rolling", "window_h": 168, "warmup_h": 24}; the cohort mean and
@@ -76,6 +79,27 @@ STATE_FILE, INFO_FILE = "network.pt", "training.json"
 _device = default_device
 
 
+# Fewer training patients than this: none held back (the diary step then trains max_epochs).
+MIN_FOR_HOLDING_BACK = 4
+
+
+def held_back(recordings, share, seed):
+    """(the recordings to learn from, the ones held back to choose the epoch by): share of the
+    patients, at least 2, picked with the seed (its own generator, so the fit's random numbers are
+    the same either way). None held back with fewer than MIN_FOR_HOLDING_BACK patients or share 0."""
+    pids = sorted(recordings)
+    if not share or len(pids) < MIN_FOR_HOLDING_BACK:
+        logger.info("no patients held back to choose the epoch (%d training patients)", len(pids),
+                    extra={"event": "mct_no_held_back", "train": len(pids)})
+        return recordings, None
+    count = min(len(pids) - 2, max(2, int(round(share * len(pids)))))
+    chosen = set(np.random.default_rng([seed, 7]).choice(pids, size=count, replace=False).tolist())
+    logger.info("%d of %d training patients held back to choose the epoch", count, len(pids),
+                extra={"event": "mct_held_back", "held_back": count, "train": len(pids)})
+    return ({p: r for p, r in recordings.items() if p not in chosen},
+            {p: r for p, r in recordings.items() if p in chosen})
+
+
 class MotorCausalTransformer(Model):
     """The motor causal transformer as a model family (see the top of this file)."""
 
@@ -86,7 +110,7 @@ class MotorCausalTransformer(Model):
     @classmethod
     def default_params(cls):
         return {"network": {}, "pretrain": asdict(PretrainSettings()), "diary": _jsonable(asdict(DiarySettings())),
-                "dose_span_s": 1800.0, "score_past_h": 8, "final_epochs": None,
+                "dose_span_s": 1800.0, "score_past_h": 2, "final_epochs": None,
                 "baseline": dict(patient_baseline.DEFAULTS)}
 
     def _merged_params(self, params):
@@ -153,14 +177,19 @@ class MotorCausalTransformer(Model):
         history = {"pretrain": [], "diary": []}
         if self._pretrain_settings.epochs:
             history["pretrain"] = self._pretrained(net, train_recs, val_recs, cache, device, rng, seed)
-        result = train_diary(net, train_recs, val_recs, self._diary_settings, device, rng,
+        if self.params["final_epochs"] is None:
+            learn_from, choose_by = held_back(train_recs, self._diary_settings.held_back, seed)
+        else:
+            learn_from, choose_by = train_recs, None
+        result = train_diary(net, learn_from, choose_by, self._diary_settings, device, rng,
                              epochs=self.params["final_epochs"])
         history["diary"] = result.history
         self._net = net.to("cpu").eval()
         counts = class_counts(train_recs)
         self._prior = {label: (counts[parse_label(label)[0]] / counts[parse_label(label)[0]].sum()).tolist()
                        for label in self.labels}
-        self._result = {"best_epoch": result.best_epoch, "best_score": result.best_score, "history": history}
+        self._result = {"best_epoch": result.best_epoch, "best_score": result.best_score, "history": history,
+                        "held_back": sorted(choose_by or {})}
         if device.startswith("cuda"):
             torch.cuda.empty_cache()
 

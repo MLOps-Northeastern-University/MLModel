@@ -49,7 +49,12 @@ def cfg(tmp_path):
     return make_config(tmp_path, evaluation={"bootstrap_resamples": 50})
 
 
-PASSING = {"cv/state_now/off_auc": 0.8, "cv/tremor_now/any_tremor_auc": 0.7}
+PASSING = {"cv/overall/rank_score": 0.2, "cv/state_now/off_auc": 0.8, "cv/tremor_now/any_tremor_auc": 0.7}
+
+
+def test_the_real_gate_has_no_floors_so_any_scored_model_passes(cfg):
+    # config/model.yaml sets none: the release gate (ranks better than the live model) decides.
+    assert gate_failures({"cv/state_now/recall_off": 0.0}, cfg["validation_gate"]["min"]) == []
 
 
 def test_perfect_predictions_have_an_interval_at_1(cfg):

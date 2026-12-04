@@ -361,7 +361,7 @@ Only the groups asked for are read. Every Dataset also has `hours` and `labels`:
 | Target | Classes |
 |---|---|
 | `sleep` | 2: awake, asleep |
-| `state` | 7: the waking kinesia score, −3 to +3. No label in sleep hours |
+| `state` | 3: the waking state from the kinesia score: OFF (−3 to −1), ON (0), dyskinetic (+1 to +3). No label in sleep hours |
 | `tremor` | 3: the tremor score, 0 to 2. No label in sleep hours |
 
   The broad states are sums of state classes: OFF is −3 to −1, ON is 0, dyskinetic is +1 to +3.
@@ -389,15 +389,16 @@ Only the groups asked for are read. Every Dataset also has `hours` and `labels`:
 | `model` | The candidate's name, as logged in MLflow |
 | `worn` | Whether the hour has a worn window. An hour without one gets the training class mix, so the scores leave it out |
 | `y_true` | The true class index, empty where there's no answer |
-| one column per class | Its probability, named as in `core/targets.py` (`severe_akinesia`, …) |
+| one column per class | Its probability, named as in `core/targets.py` (`off`, `on`, `dyskinetic`, …) |
 
-**Scores** are in `model_pipeline/core/metrics.py`, shared by every step, and named `{split}/{label}/{metric}`, such as `cv/state_now/off_auc_within`. Every score comes **pooled** (all patients' hours together) and **within** (`_within`: each patient's own score, averaged over patients):
+**Scores** are in `model_pipeline/core/metrics.py`, shared by every step, and named `{split}/{label}/{metric}`, such as `cv/state_now/off_auc_per_patient`. Every score comes **pooled** (all patients' hours together) and **per patient** (`_per_patient`: each patient's own score, averaged over patients):
 
 - AUCs: `off_auc`, `on_auc`, `dyskinetic_auc` (state), `asleep_auc` (sleep), `any_tremor_auc` (tremor), plus `off_auc_no_dbs` (patients without DBS, pooled only);
 - the most likely class: `balanced_accuracy`, `macro_f1`, and per class `recall_<class>` and `precision_<class>` (pooled only);
-- the diary score (state and tremor): `score_spearman` and `score_mae`.
+- the diary score (state and tremor): `score_spearman` and `score_mae`. For the state it's the
+  direction only (−1, 0, +1), not how severe.
 
-`selection.metric` picks the model and is what tuning maximises. It's `cv/state_now/off_auc` (pooled) today. P2 proposes `off_auc_within`, which the team still needs to agree.
+`selection.metric` picks the model, is what tuning maximises, and is what the transformer keeps its epoch by: `cv/overall/rank_score`, the mean of a state score (OFF and dyskinetic AUC per patient, state balanced accuracy) and a tremor score (any-tremor AUC per patient, tremor balanced accuracy), each part measured above its chance (`core/metrics.rank_scores`; MODEL.md, "How models are ranked"). Every split's scores carry it, with `state_score` and `tremor_score`, under `overall`.
 
 ### 3. The model contract (P2 → P4)
 
@@ -511,7 +512,7 @@ The data pipeline's run on the 60 participants: 10,272 diary hours (8,344 usable
 Every score is an AUC: how often the model ranks a positive hour above a negative one, where 0.5 is guessing. Each is reported two ways:
 
 - **Pooled:** all patients' hours together. This can be won by recognising patients (someone who moves little is OFF more often) without reading their state from the movement.
-- **Within patients (`_within`):** each patient's hours against each other, averaged over patients. This is what the app needs: telling a patient's OFF hour from their own good hours. Selection uses it (`cv/state_now/off_auc_within`).
+- **Per patient (`_per_patient`, called `_within` before 2026-12-03):** each patient's hours against each other, averaged over patients. This is what the app needs: telling a patient's OFF hour from their own good hours. The ranking score uses it (`cv/overall/rank_score`).
 
 ### What changed the scores
 

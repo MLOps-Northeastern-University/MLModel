@@ -47,7 +47,7 @@ import pandas as pd
 
 from model_pipeline.core.data import Windows
 from model_pipeline.core.errors import ConfigError, SchemaError
-from model_pipeline.core.metrics import QUESTIONS, auc, auc_within
+from model_pipeline.core.metrics import QUESTIONS, auc, auc_per_patient
 from model_pipeline.core.targets import HOUR_INDEX, LABEL_NAMES, PARTICIPANT, get_target, parse_label
 from model_pipeline.experiments import rows, slug
 from model_pipeline.steps.bias import number, slice_values
@@ -229,7 +229,7 @@ def summarise(parts, outputs, groups, slices=None):
 
             def scores(kept):
                 p = values[kept][answered]
-                return {"auc": _clean(auc(yes, p)), "auc_within": _clean(auc_within(people, yes, p))}
+                return {"auc": _clean(auc(yes, p)), "auc_per_patient": _clean(auc_per_patient(people, yes, p))}
 
             full = scores(everything)
             entry["ablation"] = {"all_groups": full, "without": {}}
@@ -237,7 +237,7 @@ def summarise(parts, outputs, groups, slices=None):
                 without = scores(everything - {g})
                 entry["ablation"]["without"][g] = {
                     **without, "auc_drop": _diff(full["auc"], without["auc"]),
-                    "auc_within_drop": _diff(full["auc_within"], without["auc_within"])}
+                    "auc_per_patient_drop": _diff(full["auc_per_patient"], without["auc_per_patient"])}
         if slices is not None:
             joined = hours[[PARTICIPANT, HOUR_INDEX]].merge(slices, on=[PARTICIPANT, HOUR_INDEX], how="left")
             entry["by_slice"] = {}
@@ -404,7 +404,7 @@ def render_report(results, opts):
             for g, v in entry["groups"].items():
                 w = without.get(g, {})
                 lines.append(f"| {v['name']} | {_fmt(v['mean_abs_shap'])} | {_fmt(v['mean_shap'], True)} | "
-                             f"{_fmt(w.get('auc_drop'), True)} | {_fmt(w.get('auc_within_drop'), True)} |")
+                             f"{_fmt(w.get('auc_drop'), True)} | {_fmt(w.get('auc_per_patient_drop'), True)} |")
             lines.append("")
     lines += ["## How to read this", "",
               "- These describe what each model relies on; on development patients the model has seen them, so "

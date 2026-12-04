@@ -31,6 +31,11 @@ training hours (not windows), balanced as the transformer's are. A sample weight
 mitigation) multiplies them and also weights the hours counted, so an hour of weight 0 is as if
 it weren't there.
 
+raw_targets (default none) names targets whose classifiers read the raw features, without the patient
+baseline, while the others keep it. For tremor: shaking shows in the movement itself, and a patient whose
+tremor is always there stops standing out against their own normal (10-s tremor detection 0.87 raw, 0.49
+with the baseline, on Parkinson@Home).
+
 harnet10's features come from the shared cache (motor_causal_transformer/harnet.py, feature_cache), so
 the transformer and these baselines compute them once. A saved model records harnet10's weights
 fingerprint, and predict refuses other weights. The classifiers are saved with joblib, which is pickle,
@@ -71,7 +76,7 @@ class WindowClassifier(Model):
     @classmethod
     def default_params(cls):
         return {"windows_per_hour": 60, "class_weight_power": 1.0, "class_weight_cap": 10.0,
-                "baseline": dict(patient_baseline.DEFAULTS)}
+                "baseline": dict(patient_baseline.DEFAULTS), "raw_targets": []}
 
     def __init__(self, targets, horizons=tuple(HORIZONS), params=None, spec=None):
         super().__init__(targets, horizons, params, spec)
@@ -79,6 +84,11 @@ class WindowClassifier(Model):
         _check_number(self.params, "class_weight_power", low=0)
         _check_number(self.params, "class_weight_cap", low=1)
         self._baseline_settings = patient_baseline.check_settings(self.params["baseline"])
+        raw_targets = self.params["raw_targets"]
+        if not isinstance(raw_targets, (list, tuple)) or set(raw_targets) - set(self.targets):
+            raise ConfigError(f"raw_targets must be a list of the model's targets {list(self.targets)}, "
+                              f"not {raw_targets!r}")
+        self._raw_targets = frozenset(raw_targets)
         self._cohort = None            # (mean, sd) the patient baselines shrink towards (models/patient_baseline.py)
         self._check_params()
         self._classifiers = None       # {label: fitted pipeline, or None if training had one class}
@@ -114,7 +124,7 @@ class WindowClassifier(Model):
             self._cohort = patient_baseline.feature_stats(cache.get(pid, train.windows[pid])
                                                           for pid in train.participants)
 
-        x, hour_of_row = self._training_windows(train, hours, answered, cache, rng)
+        (x, x_raw), hour_of_row = self._training_windows(train, hours, answered, cache, rng)
         y_hours = labels.to_numpy(dtype=float)
         classifiers, prior, result = {}, {}, {"windows": int(len(x)), "labels": {}}
         for j, label in enumerate(self.labels):
@@ -140,17 +150,22 @@ class WindowClassifier(Model):
                                             self.params["class_weight_cap"]).numpy().astype(float)
             weight = class_weight[y] * hour_weight[hour_of_row][has]
             pipeline = self._classifier(seed)
-            pipeline.fit(x[has], y, **{f"{pipeline.steps[-1][0]}__sample_weight": weight})
+            features = x_raw if self._is_raw(label) else x
+            pipeline.fit(features[has], y, **{f"{pipeline.steps[-1][0]}__sample_weight": weight})
             classifiers[label] = pipeline
         self._classifiers, self._prior, self._result = classifiers, prior, result
         self._fingerprint = cache.harnet.fingerprint
         logger.info("%s trained on %d windows from %d hours", self.family, len(x), int(answered.sum()),
                     extra={"event": "window_classifier_fit", "windows": int(len(x)), "hours": int(answered.sum())})
 
+    def _is_raw(self, label):
+        return parse_label(label)[0] in self._raw_targets
+
     def _training_windows(self, train, hours, answered, cache, rng):
-        """At most windows_per_hour worn windows of every answered hour: their features, and each one's hour row."""
+        """At most windows_per_hour worn windows of every answered hour: (their features, their raw features
+        or None when no target reads them raw), and each one's hour row."""
         per_hour = self.params["windows_per_hour"]
-        xs, rows = [], []
+        xs, xs_raw, rows = [], [], []
         for pid in train.participants:
             mine = np.flatnonzero((hours[PARTICIPANT] == pid).to_numpy() & answered)
             if not len(mine):
@@ -166,18 +181,23 @@ class WindowClassifier(Model):
             starts = np.flatnonzero(np.r_[True, group[1:] != group[:-1]])
             rank = np.arange(len(group)) - np.repeat(starts, np.diff(np.r_[starts, len(group)]))
             chosen = np.sort(in_hour[order][rank < per_hour])
-            xs.append(np.asarray(self._features(cache, pid, windows)[chosen], dtype=np.float32))
+            features = self._features(cache, pid, windows)
+            xs.append(np.asarray(features[chosen], dtype=np.float32))
+            if self._raw_targets:
+                xs_raw.append(np.asarray(_raw(features)[chosen], dtype=np.float32))
             rows.append(hour_row[chosen])
         if not xs:
             raise SchemaError(f"{self.family}: the training data has no worn windows in answered hours")
-        return np.concatenate(xs), np.concatenate(rows)
+        return (np.concatenate(xs), np.concatenate(xs_raw) if xs_raw else None), np.concatenate(rows)
 
     # ---- predict -------------------------------------------------------------------------------
 
     def _predict(self, data):
         cache = feature_cache(default_device(), self._fingerprint)
         hours = data.hours.reset_index(drop=True)
-        k = {label: len(get_target(parse_label(label)[0]).classes) for label in self.labels}
+        # As many classes as the model was trained with (its saved class mix): a state model from before
+        # the 3-class change (v1) has 7, and is still served until replaced.
+        k = {label: len(self._prior[label]) for label in self.labels}
         sums = {label: np.zeros((len(hours), k[label])) for label in self.labels}
         counts = np.zeros(len(hours))
         windows_out = {}
@@ -185,7 +205,8 @@ class WindowClassifier(Model):
             windows = data.windows[pid]
             time_s = windows.time_s[windows.worn]
             features = self._features(cache, pid, windows, data.history_of(pid))
-            probs = {label: self._window_probs(label, features, k[label]) for label in self.labels}
+            probs = {label: self._window_probs(label, _raw(features) if self._is_raw(label) else features, k[label])
+                     for label in self.labels}
             mine = np.flatnonzero((hours[PARTICIPANT] == pid).to_numpy())
             hour_row = _hour_rows(time_s, hours[HOUR_INDEX].to_numpy()[mine], mine)
             scored = hour_row >= 0                  # a window in an hour the table doesn't have is still scored
@@ -317,6 +338,11 @@ class WindowBoosting(WindowClassifier):
                              HistGradientBoostingClassifier(max_iter=p["iterations"], learning_rate=p["learning_rate"],
                                                             max_leaf_nodes=p["leaves"], early_stopping=False,
                                                             random_state=seed))
+
+
+def _raw(features):
+    """The features without the patient baseline (patient_baseline.Normalised keeps them as they are)."""
+    return features.features if isinstance(features, patient_baseline.Normalised) else features
 
 
 def _sha256(path):

@@ -190,6 +190,82 @@ P(OFF), P(ON) and P(dyskinetic) are now sums over the waking state, so they mean
 - The dyskinesia likelihood is P(dyskinetic).
 - Backend's monitoring endpoints stop deriving tremor from OFF risk.
 
+**Update (2026-12-03): the waking state is 3 classes.** _Decided by Sam Selvaraj._ The state output is
+now OFF (kinesia −3 to −1), ON (0) and dyskinetic (+1 to +3), one probability each, instead of the 7
+kinesia scores. Sleep and tremor are unchanged, and so are both horizons.
+
+- `core/targets.py`: `STATE_CLASSES = (off, on, dyskinetic)`, the label is the kinesia score's sign + 1,
+  and each broad state is one class (`STATE_GROUPS`). The classes keep scores −1, 0, +1, so the expected
+  score and the transformer's distance term still treat OFF and dyskinetic as furthest apart.
+- Check-ins given to the model as inputs are the same: the answer's sign (−1, 0, +1), live and in the
+  simulated check-ins of training.
+- The headline metrics are per-class accuracy (`recall_off`, `recall_on`, `recall_dyskinetic`, and tremor's
+  `recall_none` …), first in every comparison; the AUCs stay. The −3 to +3 severity ranking is gone.
+- P(OFF) and P(dyskinetic) come out as before, so the engine's outputs, the Backend and Careportal don't
+  change. Models trained before (v1, 7 classes) are still read right: `targets.state_group` picks the
+  classes by the output's size, so the engine can serve v1 until a 3-class model replaces it.
+- Settings tuned for 7 classes aren't reused: the candidate's fingerprint includes its classes.
+
+**Why:** The product shows the chance of OFF and of dyskinesia, never how severe. The diary's severity
+levels are few and noisy per patient, and splitting OFF into three classes spread the few OFF hours
+thin. Three classes say what the timeline shows. What's lost: the model can't tell slight from severe OFF.
+
+### How models are ranked
+
+_Owner: Sam Selvaraj · Decided: 2026-12-03_
+
+**Decision:** One score ranks the models: tuning maximises it, selection picks by it, and the transformer
+keeps its epoch by it (`cv/overall/rank_score`, `core/metrics.rank_scores`). It's the mean of two parts, so
+state and tremor count the same:
+
+- **state score:** OFF AUC per patient, dyskinetic AUC per patient, and the state's balanced accuracy;
+- **tremor score:** any-tremor AUC per patient, and the tremor's balanced accuracy.
+
+Each part is measured above its own chance (0 at chance, 1 perfect), as an AUC's chance is 0.5 and a
+balanced accuracy's is 1 / classes. The release gate needs the ranking score to improve on the live model;
+the validation gate has no fixed floors, so no floor can keep a better model out. One model serves every
+output: picking a different model for state and tremor would need the engine to load two.
+
+The metrics' "_within" is now "_per_patient" (each patient's own score, averaged over patients).
+
+**Why:** v1 was tuned and picked by OFF AUC per patient alone. An AUC only asks whether the chances rise
+and fall with the answers, never whether the top pick is right, so tuning turned the class weighting
+almost off (0.16) at no cost to it: v1's top pick is ON in 99.9% of hours and no tremor in 99.9%, and its
+state balanced accuracy is chance (0.14 of 7 classes). The balanced accuracy makes the top pick count. The AUCs stay because the timeline shows chances, and they're steadier than an accuracy
+with 50 patients. Per patient, so a model can't rank high by telling patients apart instead of following one.
+
+**Also (the transformer):** it keeps its epoch by the ranking score on 20% of its training patients held
+back for it (`diary.held_back`), not on the fold it's scored on, which flattered its cross-validation.
+2 h of past per scored hour (`score_past_h`, `eval_past_h`), not 8. The leakage check runs every model.
+
+**Inputs (same day, the 13 local patients, 5 folds, cross-validation):**
+
+- Logistic's tremor reads harnet10's raw features (`raw_targets: [tremor]`), its other outputs the
+  baselined ones: tremor balanced accuracy 0.40 → 0.45, tremor AUC over all hours 0.62 → 0.75, per patient
+  about the same (0.61 → 0.60); state unchanged. Shaking shows in the movement itself, and a patient whose
+  tremor is always there stops standing out against their own normal.
+- The transformer reads raw features for everything (`baseline: {mode: none}`): with the baseline each
+  patient's chances sat at the wrong height (state balanced accuracy 0.25, below chance; OFF AUC over all
+  hours 0.37), without it 0.35 and 0.48, rank score 0.12 → 0.15, OFF per patient 0.71 either way. The fold-1
+  gain from the baseline (0.52 → 0.64) chose its epoch on the scored fold and looked only at OFF per patient.
+- The transformer's tremor stays weak and backwards across patients (AUC 0.35 over all hours) with or
+  without the baseline; not explained yet. Check-ins don't move its predictions (at most 0.0001 when past
+  check-ins are given): they enter through the frozen pretrained body, so the heads never learn to read them.
+- Logistic ranks first on these patients (0.20 vs 0.15). The 50-patient run decides.
+
+**Update (2026-12-03): the engine serves the transformer.** _Decided by Sam Selvaraj._ Before, the engine
+built only watch windows, so selection left the transformer out however it ranked. Now:
+
+- The Backend sends, for a model whose needs include events, the doses logged as taken (name and amount as
+  prescribed), the check-ins' scores and DBS (`app/scoring/engine_scores.score_context`).
+- The engine turns doses into LEDD with the same table training used (`Data_Pipeline/config/ledd.yaml`,
+  its new `mednova` names: the portal's medicine list and other spellings), which export ships in the bundle of a model that reads
+  events (`ledd.yaml`), so a version always converts with its own table (`serving/doses.py`). A drug the
+  table doesn't know is left out with a warning; the hour is still scored. DBS not set is scored as no; the
+  watch is on the more affected side, as the app has it worn.
+- The model gets the hours of past it scores with (`score_past_h`, 2 h) as windows too.
+- `registry.ENGINE_NEEDS` is windows, events and patients, so selection can pick the transformer.
+
 ### How OFF is defined and counted
 
 _Owner: Sam Selvaraj · Decided: 2026-11-10_
@@ -204,6 +280,8 @@ Akinesia (the labels) or tremor above a threshold (the dashboard today). Section
 **Update (2026-11-11, later):** The state is now the kinesia score −3 to +3 plus asleep (see Outputs). OFF is still akinesia: the sum of the −3 to −1 classes.
 
 **Update (2026-11-12):** Asleep moved to its own sleep output (see Outputs), so the state is the waking kinesia score only and sleep hours have no state label. OFF is unchanged: the sum of the −3 to −1 classes, now of the waking state.
+
+**Update (2026-12-03):** The waking state is 3 classes (see Outputs). OFF is unchanged, the diary's −3 to −1, now one class.
 
 ### Inputs
 
@@ -515,6 +593,19 @@ Every run also reports these, without gating:
 - agreement with check-ins.
 
 Drift can start a retrain, but only the gate changes what patients get.
+
+**Update (2026-12-04): the live checks cover dyskinesia and tremor too.** _Decided by Sam Selvaraj._ Before,
+both nightly checks looked at OFF only, so tremor or dyskinesia could get worse live with nothing showing it
+and nothing asking for a retrain. Now (Backend `app/scoring/drift.py`, `app/model_metrics.py`):
+
+- Output drift is checked for P(OFF), P(dyskinetic) and P(any tremor) (`psi_p_off`, `psi_p_dyskinetic`,
+  `psi_p_any_tremor`). Any of them over 0.25 for 3 nights in a row (each with 5+ patients) writes the drift
+  report that leads to a retrain. Export ships a training reference for each (`stats.json`
+  `prediction_references`); a release from before has P(OFF)'s only, so only that one is checked for it.
+- Agreement with check-ins adds the server model's state (OFF, ON, dyskinetic) and tremor level (none, slight,
+  severe) against the answers: balanced accuracy with the 3 × 3 table, dyskinesia recall and tremor recall.
+  Groups by DBS too, beside sex and age group.
+- Retraining has no fixed schedule: only drift, or a request in `retrain.yaml`, starts one.
 
 **Why:** OFF is what clinicians act on. Most real users don't have DBS, and only about 20 COPS patients don't, so non-DBS OFF is checked on its own.
 

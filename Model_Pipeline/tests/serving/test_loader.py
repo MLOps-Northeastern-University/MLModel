@@ -130,7 +130,7 @@ def test_the_self_test_refuses_probabilities_that_arent():
     model = trained()
     self_test(model)                                  # a real one passes
     broken = SimpleNamespace(family="broken", needs=("windows",), spec=SPEC, labels=("state_now",),
-                             predict=lambda data: SimpleNamespace(probs={"state_now": np.full((1, 7), np.nan)}))
+                             predict=lambda data: SimpleNamespace(probs={"state_now": np.full((1, 3), np.nan)}))
     with pytest.raises(BundleError, match="probability"):
         self_test(broken)
 

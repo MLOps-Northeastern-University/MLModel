@@ -75,13 +75,24 @@ class CompareProduction:
         self.rules = cfg["release_gate"]["rules"]
         self.tracker = tracker
 
-    def run(self, new_metrics, production_metrics):
-        """Raise GateError unless the new model passes every rule."""
+    def run(self, new_metrics, production_metrics, new_split=None, production_split=None):
+        """Raise GateError unless the new model passes every rule.
+
+        new_split, production_split: the patient splits each was cross-validated on (split_hash). When
+        both are known and differ, the scores came from different patients: the gate still compares
+        them, and says so in a warning and the release_gate_split tag, so a release isn't blocked by a
+        new split but nobody reads the comparison as like for like.
+        """
         with self.tracker.run("compare_production", tags={"owner": "P4"}):
             if production_metrics is None:
                 self.tracker.set_tags({"release_gate": "first_model"})
                 logger.info("No model in production yet, so the new one goes ahead")
                 return
+            if new_split and production_split and new_split != production_split:
+                self.tracker.set_tags({"release_gate_split": "differs"})
+                logger.warning("Release gate: the new model was scored on patient split %s, the active one on %s, "
+                               "so their scores come from different patients", new_split, production_split,
+                               extra={"event": "release_gate_split_differs"})
             failures = failed_rules(self.rules, new_metrics, production_metrics)
             self.tracker.set_tags({"release_gate": "failed" if failures else "passed"})
             if failures:

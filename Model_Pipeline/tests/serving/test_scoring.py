@@ -78,8 +78,8 @@ def test_the_current_hour_is_scored_so_far_and_kept_only_once_it_has_ended(engin
     store = scorer.store_for(scorer.holder.get())
     hour = DAY + HOUR
     so_far = scorer.score(PATIENT, [hour], now=hour + timedelta(minutes=30)).hours[0]
-    assert not so_far.final and so_far.worn_windows == 360 and set(so_far.outputs) == {"p_off", "p_asleep",
-                                                                                       "p_any_tremor"}
+    assert not so_far.final and so_far.worn_windows == 360 and set(so_far.outputs) == {
+        "p_off", "p_dyskinetic", "p_asleep", "p_any_tremor", "tremor_score"}
     assert store.get(PATIENT.id, hour) is None
     ended = scorer.score(PATIENT, [hour], now=hour + HOUR + timedelta(minutes=16)).hours[0]
     kept = store.get(PATIENT.id, hour)
@@ -99,6 +99,12 @@ def test_each_worn_window_comes_back_and_they_average_to_the_hour(engine):
     assert windows["t"] == sorted(windows["t"]) and 0 <= windows["t"][0] and windows["t"][-1] < 3600
     assert np.mean(windows["p_off"]) == pytest.approx(hour.outputs["p_off"], abs=1e-3)
     assert np.mean(windows["p_asleep"]) == pytest.approx(hour.outputs["p_asleep"], abs=1e-3)
+    # Dyskinesia and tremor per window too, and they average to the hour's like P(OFF).
+    assert len(windows["p_dyskinetic"]) == len(windows["p_any_tremor"]) == len(windows["tremor"]) == 360
+    assert np.mean(windows["p_dyskinetic"]) == pytest.approx(hour.outputs["p_dyskinetic"], abs=1e-3)
+    assert np.mean(windows["p_any_tremor"]) == pytest.approx(hour.outputs["p_any_tremor"], abs=1e-3)
+    assert np.mean(windows["tremor"]) == pytest.approx(hour.outputs["tremor_score"], abs=1e-3)
+    assert all(0 <= v <= 2 for v in windows["tremor"])
     assert hour.to_dict()["windows"] == windows
 
     so_far = scorer.score(PATIENT, [DAY + HOUR], now=DAY + HOUR + timedelta(minutes=30)).hours[0]

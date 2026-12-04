@@ -158,7 +158,7 @@ def test_reading_a_missing_split_says_how_to_make_one(tmp_path):
 def test_patient_facts_reads_dbs_and_dyskinetic_hours():
     from model_pipeline.core.data import Dataset, WindowSpec
     hours = pd.DataFrame({"participant_id": ["A", "A", "B"], "hour_index": [0, 1, 0]})
-    labels = pd.DataFrame({"state_now": [3.0, 5.0, np.nan]})
+    labels = pd.DataFrame({"state_now": [1.0, 2.0, np.nan]})   # A: ON, then dyskinetic
     patients = pd.DataFrame({"participant_id": ["A", "B"], "more_affected_side": True, "dbs": [True, False]})
     data = Dataset(WindowSpec(1, 10, 30, 3), hours, labels, patients=patients)
     assert folds.patient_facts(data) == {"A": (True, True), "B": (False, False)}
@@ -167,7 +167,7 @@ def test_patient_facts_reads_dbs_and_dyskinetic_hours():
 def test_patient_facts_refuses_dbs_that_isnt_true_or_false():
     from model_pipeline.core.data import Dataset, WindowSpec
     hours = pd.DataFrame({"participant_id": ["A", "B"], "hour_index": [0, 0]})
-    labels = pd.DataFrame({"state_now": [3.0, 3.0]})
+    labels = pd.DataFrame({"state_now": [1.0, 1.0]})   # both ON
     for bad in ("no", np.nan, "False"):
         patients = pd.DataFrame({"participant_id": ["A", "B"], "more_affected_side": True, "dbs": [True, bad]})
         with pytest.raises(SchemaError, match="dbs"):

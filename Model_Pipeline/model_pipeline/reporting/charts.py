@@ -4,7 +4,7 @@ Owner: P2.
 
     scorecard_figure(scores, title)          one run's scores: a panel per label, each question's AUC,
                                              balanced accuracy, macro F1 and the diary-score correlation,
-                                             pooled and within side by side, with chance marked
+                                             pooled and per patient side by side, with chance marked
     confusion_figure(label, frame, title)    one label's confusion matrix: each row a true class, each
                                              cell the share of that class's hours predicted as the column
     comparison_figure(results, metrics)      the candidates side by side, a panel per metric, with each
@@ -45,9 +45,9 @@ def pyplot():
 def chance_level(label: str, metric: str) -> Optional[float]:
     """What guessing scores: 0.5 for an AUC, 1/classes for balanced accuracy, 0 for a correlation.
 
-    The same for a score's within version (off_auc_within) as for its pooled one.
+    The same for a score's per-patient version (off_auc_per_patient) as for its pooled one.
     """
-    metric = metric[:-len("_within")] if metric.endswith("_within") else metric
+    metric = metric[:-len("_per_patient")] if metric.endswith("_per_patient") else metric
     if metric.endswith("_auc") or metric.endswith("_auc_no_dbs"):
         return 0.5
     if metric == "balanced_accuracy":
@@ -58,12 +58,12 @@ def chance_level(label: str, metric: str) -> Optional[float]:
 
 
 def scorecard_rows(label: str, scores: Mapping[str, float]):
-    """[(metric, pooled, within)] for one label, in scorecard order, NaN where a score is missing."""
+    """[(metric, pooled, per patient)] for one label, in scorecard order, NaN where a score is missing."""
     target = parse_label(label)[0]
     metrics = [f"{q}_auc" for q in QUESTIONS.get(target, {})] + list(CLASS_SCORES)
     out = []
     for metric in metrics:
-        pooled, within = scores.get(metric, math.nan), scores.get(f"{metric}_within", math.nan)
+        pooled, within = scores.get(metric, math.nan), scores.get(f"{metric}_per_patient", math.nan)
         if _finite(pooled) or _finite(within):
             out.append((metric, float(pooled), float(within)))
     return out
@@ -84,7 +84,7 @@ def scorecard_figure(scores: Mapping[str, Mapping[str, float]], title: str):
         pooled = np.array([r[1] for r in rows])
         within = np.array([r[2] for r in rows])
         ax.barh(y - 0.2, np.nan_to_num(pooled), height=0.38, color=POOLED, label="pooled")
-        ax.barh(y + 0.2, np.nan_to_num(within), height=0.38, color=WITHIN, label="within patients")
+        ax.barh(y + 0.2, np.nan_to_num(within), height=0.38, color=WITHIN, label="per patient")
         for i, (metric, p, w) in enumerate(rows):
             for offset, value in ((-0.2, p), (0.2, w)):
                 text = f"{value:.2f}" if _finite(value) else "n/a"
@@ -124,11 +124,16 @@ def confusion_counts(label: str, frame: pd.DataFrame):
     return confusion(y, predicted, len(classes)), class_names(label), max(seeds, 1)
 
 
+STATE_NAMES = {"off": "OFF", "on": "ON", "dyskinetic": "Dyskinetic"}
+
+
 def class_names(label: str) -> list:
-    """Short class names for a chart: the diary score where there is one (-3 .. +3), else the name."""
+    """Short class names for a chart: OFF, ON and Dyskinetic for the state, the diary score for
+    tremor (0 .. 2), else the class name."""
     target = get_target(parse_label(label)[0])
-    return [f"{s:+d}" if s and target.name == "state" else (str(s) if s is not None else c)
-            for c, s in zip(target.classes, target.scores)]
+    if target.name == "state":
+        return [STATE_NAMES.get(c, c) for c in target.classes]
+    return [str(s) if s is not None else c for c, s in zip(target.classes, target.scores)]
 
 
 def confusion_figure(label: str, frame: pd.DataFrame, title: str):

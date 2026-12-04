@@ -84,3 +84,35 @@ def test_best_takes_the_lowest_score_for_an_error():
     candidates = [{"name": n, "metrics": {error: v}, "gates_passed": True, "exportable": True}
                   for n, v in (("a", 0.9), ("b", 0.6), ("c", 0.7))]
     assert best(candidates, error)["name"] == "b"
+
+
+def test_a_family_the_engine_cant_serve_is_left_out_even_when_it_passes(monkeypatch):
+    # An engine that builds windows only (as before it built events and patients) can't serve the transformer.
+    from model_pipeline.models import registry
+    monkeypatch.setattr(registry, "ENGINE_NEEDS", ("windows",))
+    transformer = {**candidate("transformer", 0.95), "family": "motor_causal_transformer"}
+    logistic = {**candidate("logistic", 0.70), "family": "window_logistic"}
+    no_family = candidate("no_family", 0.60)                      # kept: nothing says what it needs
+    assert [c["name"] for c in eligible([transformer, logistic, no_family])] == ["logistic", "no_family"]
+    step, tracker = make_step()
+    assert step.run([transformer, logistic])["name"] == "logistic"
+    with pytest.raises(GateError, match="no eligible candidates"):
+        make_step()[0].run([transformer])
+
+
+def test_the_engine_serves_every_family_now():
+    from model_pipeline.models import registry
+    from serving.loader import SUPPORTED_NEEDS
+    assert registry.ENGINE_NEEDS == ("windows", "events", "patients") and SUPPORTED_NEEDS == registry.ENGINE_NEEDS
+    assert all(registry.servable(f) for f in registry.FAMILIES)
+    transformer = {**candidate("transformer", 0.95), "family": "motor_causal_transformer"}
+    logistic = {**candidate("logistic", 0.7), "family": "window_logistic"}
+    assert make_step()[0].run([transformer, logistic])["name"] == "transformer"
+
+
+def test_a_candidate_without_the_score_is_skipped_not_a_crash():
+    missing = {"name": "no_score", "metrics": {}, "gates_passed": True}
+    nan = candidate("nan_score", float("nan"))
+    assert best([missing, nan, candidate("b", 0.6)], METRIC)["name"] == "b"
+    with pytest.raises(GateError, match="no eligible candidate has"):
+        best([missing, nan], METRIC)
