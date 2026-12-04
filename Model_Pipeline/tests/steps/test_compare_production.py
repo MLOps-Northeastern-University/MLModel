@@ -134,3 +134,18 @@ def test_reruns_pass_when_dyskinetic_auc_is_missing_in_both():
     rules = RULES + [{"metric": "cv/state_now/dyskinetic_auc", "must_improve": True}]
     gate = CompareProduction({"release_gate": {"rules": rules}}, MemoryTracker())
     gate.run({"cv/state_now/off_auc": 0.74, "cv/tremor_now/auc": 0.65}, PRODUCTION)
+
+
+def test_scores_from_another_patient_split_are_compared_but_flagged():
+    gate, tracker = make_gate()
+    gate.run({"cv/state_now/off_auc": 0.74, "cv/tremor_now/auc": 0.65}, PRODUCTION,
+             new_split="aaaa", production_split="bbbb")
+    tags = tracker.find("compare_production").tags
+    assert tags["release_gate"] == "passed" and tags["release_gate_split"] == "differs"
+
+
+def test_the_same_split_isnt_flagged():
+    gate, tracker = make_gate()
+    gate.run({"cv/state_now/off_auc": 0.74, "cv/tremor_now/auc": 0.65}, PRODUCTION,
+             new_split="aaaa", production_split="aaaa")
+    assert "release_gate_split" not in tracker.find("compare_production").tags

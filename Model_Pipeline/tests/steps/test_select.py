@@ -106,3 +106,11 @@ def test_servable_is_what_the_engine_can_build():
     assert not registry.servable("motor_causal_transformer")
     assert all(registry.servable(f) == set(registry.family_class(f).needs).issubset({"windows"})
                for f in registry.FAMILIES)
+
+
+def test_a_candidate_without_the_score_is_skipped_not_a_crash():
+    missing = {"name": "no_score", "metrics": {}, "gates_passed": True}
+    nan = candidate("nan_score", float("nan"))
+    assert best([missing, nan, candidate("b", 0.6)], METRIC)["name"] == "b"
+    with pytest.raises(GateError, match="no eligible candidate has"):
+        best([missing, nan], METRIC)

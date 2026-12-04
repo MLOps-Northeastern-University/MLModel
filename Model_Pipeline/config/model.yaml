@@ -146,23 +146,32 @@ tune:
   # model_pipeline/steps/tune.py. Each trial is a full cross-validation with this seed, scored by
   # selection.metric (so tuning maximises what selection chooses by). A candidate not listed
   # here isn't tuned. Settings are dotted names into the candidate's params.
-  # Every family is tuned, with trials of about 8-10 per setting, so the comparison is fair.
-  # The transformer isn't tuned in this run (time): it uses the settings tested on fold 1.
+  # Every family is tuned, so the comparison is fair. Trials are few for the number of settings
+  # (time on the VM): about 3 min a trial for logistic, a few more for boosting, about 12 for the
+  # transformer, whose trials reuse each fold's pretraining (only the diary step changes).
   seed: 42
   candidates:
     window_logistic:
-      trials: 3
+      trials: 10
       space:
         c: {type: float, low: 1.0e-4, high: 1.0, log: true}
         class_weight_power: {type: float, low: 0.0, high: 1.0}
     window_boosting:
-      trials: 3
+      trials: 10
       space:
         learning_rate: {type: float, low: 0.01, high: 0.3, log: true}
         leaves: {type: int, low: 7, high: 63}
         iterations: {type: int, low: 100, high: 500, step: 50}
         pca_components: {type: categorical, choices: [32, 64, 128]}
         class_weight_power: {type: float, low: 0.0, high: 1.0}
+    # The diary step's settings only, so every trial reuses the pretraining (pretrained_cache.py).
+    motor_causal_transformer:
+      trials: 3
+      space:
+        diary.lr: {type: float, low: 1.0e-4, high: 3.0e-3, log: true}
+        diary.weight_decay: {type: float, low: 0.01, high: 0.3, log: true}
+        diary.feature_noise: {type: float, low: 0.0, high: 0.3}
+        diary.class_weight_power: {type: float, low: 0.0, high: 1.0}
     # motor_causal_transformer_no_pretrain isn't tuned: after tuning, give it the transformer's
     # tuned diary settings in its params, so the two differ only in pretraining.
 

@@ -48,7 +48,7 @@ def test_choosing_candidates_keeps_only_those_in_config_order(tmp_path):
     cfg = make_config(tmp_path)
     chosen = choose_candidates(cfg, ["motor_causal_transformer", "window_logistic"])
     assert names(chosen) == ["window_logistic", "motor_causal_transformer"]
-    assert list(chosen["tune"]["candidates"]) == ["window_logistic"]       # the transformer isn't tuned
+    assert list(chosen["tune"]["candidates"]) == ["window_logistic", "motor_causal_transformer"]
     assert len(names(cfg)) == 3                                           # the config itself is unchanged
 
 

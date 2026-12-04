@@ -35,7 +35,7 @@ from model_pipeline.steps.compare_production import CompareProduction
 from model_pipeline.steps.evaluate import EvaluateModel
 from model_pipeline.steps.explain import ExplainModels
 from model_pipeline.steps.export import ExportModel
-from model_pipeline.steps.register import RegisterModel, active_metrics
+from model_pipeline.steps.register import RegisterModel, active_metrics, active_split
 from model_pipeline.steps.select import SelectModel
 from model_pipeline.steps.train import TrainModels
 from model_pipeline.steps.tune import TuneModels
@@ -162,7 +162,9 @@ def compare(cfg, tracker, data=None, split=None):
     # the gate compares with the version active in the registry register writes to. Before the first release
     # active_metrics is None, and CompareProduction lets the model through as the first one.
     family_dir = RegisterModel(cfg, tracker).family_dir
-    CompareProduction(cfg, tracker).run(read_chosen(cfg)["metrics"], active_metrics(family_dir))
+    chosen = read_chosen(cfg)
+    CompareProduction(cfg, tracker).run(chosen["metrics"], active_metrics(family_dir),
+                                        new_split=chosen.get("split_hash"), production_split=active_split(family_dir))
 
 
 def export(cfg, tracker, data=None, split=None):

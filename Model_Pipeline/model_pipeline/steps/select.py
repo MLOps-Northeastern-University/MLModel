@@ -9,6 +9,8 @@ When export.device.required is true, a candidate must also be exportable to the
 phone. Raises GateError when no candidate is left.
 """
 
+import math
+
 from model_pipeline.core.errors import GateError
 from model_pipeline.core.metrics import higher_is_better
 from model_pipeline.models.registry import servable
@@ -35,14 +37,25 @@ def eligible(candidates, need_device=False):
 
 def best(candidates, metric):
     """The candidate with the best score on metric: the highest, or the lowest for an error
-    (core/metrics.higher_is_better). If two candidates tie, the first one in the list is kept.
-    Raises GateError if no candidate is eligible."""
+    (core/metrics.higher_is_better). If two candidates tie, the first one in the list is kept. A
+    candidate without the score (it couldn't be computed, so it was left out) is skipped, with a log
+    line. Raises GateError if no candidate is eligible, or none has the score."""
 
     if not candidates:
         raise GateError("selection", "no eligible candidates found")
+    scored = []
+    for c in candidates:
+        value = c.get("metrics", {}).get(metric)
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            scored.append(c)
+        else:
+            logger.warning("%s left out: it has no %s", c.get("name"), metric,
+                           extra={"event": "no_selection_metric", "candidate": c.get("name"), "metric": metric})
+    if not scored:
+        raise GateError("selection", f"no eligible candidate has {metric}")
 
     pick = max if higher_is_better(metric) else min
-    return pick(candidates, key=lambda c: c["metrics"][metric])
+    return pick(scored, key=lambda c: c["metrics"][metric])
 
 
 class SelectModel:
