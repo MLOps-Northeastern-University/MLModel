@@ -17,6 +17,9 @@ scipy==1.15.3
 
 # The API: the Backend's versions.
 fastapi==0.143.0
+# FastAPI's own dependency, held below 1.46: from 1.46.0 its telemetry fails every request with a
+# TypeError in get_logger (the engine returned 500s on 2026-12-04 after a rebuild picked it up).
+opentelemetry-api==1.45.3
 uvicorn==0.54.0
 pydantic==2.14.3
 
