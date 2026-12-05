@@ -620,7 +620,7 @@ trained, then no model passed the bias gate, and a look at both gates found them
 - **Bias gate:** it judged pooled AUC per group, with a 0.15 gap. Pooled AUC mixes patients, and patients who
   move less are OFF more often, so a group's pooled AUC mostly says which patients are in it (shuffled labels
   score 0.36 pooled). It now judges the rank score's parts and sleep, each as the patients' own score averaged
-  over the group. A gap fails only when it's over 0.10 *and* bigger than chance: the patients are shuffled
+  over the group. A gap fails only when it's over 0.10 _and_ bigger than chance: the patients are shuffled
   among the groups 2,000 times and the real gap must beat the shuffles with p < 0.05 (with 2 to 10 patients a
   group, gaps of 0.15 to 0.2 come from which patients are in it). Only the columns that describe the person
   are judged; visit (which recording session) stays in the report. A group counts only with 5 patients who
