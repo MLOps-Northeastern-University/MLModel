@@ -294,7 +294,7 @@ resource "google_monitoring_alert_policy" "engine_errors" {
   }
 
   alert_strategy {
-    notification_prompts = ["OPENED"]
+    notification_prompts = ["OPENED", "CLOSED"]
   }
 
   documentation {

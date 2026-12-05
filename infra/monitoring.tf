@@ -67,8 +67,10 @@ resource "google_monitoring_uptime_check_config" "api" {
 }
 
 # ---- the alerts ---------------------------------------------------------------------------------
-# Each emails when it opens, and not when it closes (notification_prompts has no "CLOSED"). A job
-# whose first try fails but whose retry succeeds counts as succeeded, so it sends nothing either.
+# Each tells every channel when it opens and when it closes: the team's emails, and the ops-alerts
+# topic, from which the portal's alerts feed opens and closes the alert (Backend app/system_alerts.py).
+# Without "CLOSED" the portal never hears that an incident closed. A job whose first try fails but
+# whose retry succeeds counts as succeeded, so it sends nothing.
 
 resource "google_monitoring_alert_policy" "api_down" {
   display_name          = "The API is down"
@@ -93,7 +95,7 @@ resource "google_monitoring_alert_policy" "api_down" {
   }
 
   alert_strategy {
-    notification_prompts = ["OPENED"]
+    notification_prompts = ["OPENED", "CLOSED"]
   }
 
   documentation {
@@ -131,7 +133,7 @@ resource "google_monitoring_alert_policy" "api_errors" {
   }
 
   alert_strategy {
-    notification_prompts = ["OPENED"]
+    notification_prompts = ["OPENED", "CLOSED"]
   }
 
   documentation {
@@ -172,7 +174,7 @@ resource "google_monitoring_alert_policy" "job_failed" {
   }
 
   alert_strategy {
-    notification_prompts = ["OPENED"]
+    notification_prompts = ["OPENED", "CLOSED"]
   }
 
   documentation {
@@ -211,7 +213,7 @@ resource "google_monitoring_alert_policy" "scoring_stopped" {
   }
 
   alert_strategy {
-    notification_prompts = ["OPENED"]
+    notification_prompts = ["OPENED", "CLOSED"]
   }
 
   documentation {
