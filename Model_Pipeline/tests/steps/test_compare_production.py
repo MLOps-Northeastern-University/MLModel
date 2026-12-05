@@ -99,10 +99,63 @@ def test_a_missing_metric_stops_the_run():
 
 
 def test_reads_the_rules_from_the_real_config():
+    # The rank score alone blocks; its parts and sleep are watched (2026-12-05).
     gate = CompareProduction(load_config(), MemoryTracker())
-    assert len(gate.rules) == 7
-    assert gate.rules[0] == {"metric": "cv/overall/rank_score", "must_improve": True}
-    assert all(rule["must_improve"] is False for rule in gate.rules[1:])
+    assert gate.rules == [{"metric": "cv/overall/rank_score", "must_improve": True}]
+    assert {w["metric"] for w in gate.watch} == {
+        "cv/state_now/off_auc_per_patient", "cv/state_now/dyskinetic_auc_per_patient",
+        "cv/state_now/balanced_accuracy", "cv/tremor_now/any_tremor_auc_per_patient",
+        "cv/tremor_now/balanced_accuracy", "cv/sleep_now/asleep_auc_per_patient"}
+    assert all(w["max_drop"] == 0.05 for w in gate.watch)
+
+
+WATCH = [{"metric": "cv/state_now/off_auc_per_patient", "max_drop": 0.05},
+         {"metric": "cv/tremor_now/any_tremor_auc_per_patient", "max_drop": 0.05}]
+RANK_RULE = [{"metric": "cv/overall/rank_score", "must_improve": True}]
+
+
+def watched_gate(monkeypatch):
+    sent = []
+    monkeypatch.setattr("model_pipeline.steps.compare_production.notify",
+                        lambda subject, body, cfg=None: sent.append((subject, body)))
+    tracker = MemoryTracker()
+    gate = CompareProduction({"release_gate": {"rules": RANK_RULE, "watch": WATCH}}, tracker)
+    return gate, tracker, sent
+
+
+def test_a_better_rank_score_releases_even_with_one_part_much_worse_and_alerts(monkeypatch):
+    gate, tracker, sent = watched_gate(monkeypatch)
+    new = {"cv/overall/rank_score": 0.20, "cv/state_now/off_auc_per_patient": 0.70,
+           "cv/tremor_now/any_tremor_auc_per_patient": 0.50}
+    old = {"cv/overall/rank_score": 0.15, "cv/state_now/off_auc_per_patient": 0.62,
+           "cv/tremor_now/any_tremor_auc_per_patient": 0.60}
+    gate.run(new, old)                                              # no GateError: the rank score decides
+    assert len(sent) == 1 and "drop" in sent[0][0]
+    assert "any_tremor_auc_per_patient: 0.500 vs 0.600" in sent[0][1] and "off_auc" not in sent[0][1]
+    assert "any_tremor" in tracker.find("compare_production").tags["release_gate_drops"]
+
+
+def test_a_small_dip_is_neither_blocked_nor_alerted(monkeypatch):
+    gate, _, sent = watched_gate(monkeypatch)
+    gate.run({"cv/overall/rank_score": 0.2, "cv/state_now/off_auc_per_patient": 0.614},
+             {"cv/overall/rank_score": 0.1, "cv/state_now/off_auc_per_patient": 0.638})
+    assert sent == []
+
+
+def test_v1s_within_names_stand_in_for_per_patient_scores(monkeypatch):
+    # v1 has no rank score (skipped) and logged per-patient scores as _within.
+    gate, _, sent = watched_gate(monkeypatch)
+    gate.run({"cv/overall/rank_score": 0.11, "cv/state_now/off_auc_per_patient": 0.55},
+             {"cv/state_now/off_auc_within": 0.638})
+    assert len(sent) == 1 and "off_auc_per_patient: 0.550 vs 0.638" in sent[0][1]
+
+
+def test_a_worse_rank_score_still_blocks_and_doesnt_alert_drops(monkeypatch):
+    gate, _, sent = watched_gate(monkeypatch)
+    with pytest.raises(GateError, match="rank_score"):
+        gate.run({"cv/overall/rank_score": 0.1, "cv/state_now/off_auc_per_patient": 0.3},
+                 {"cv/overall/rank_score": 0.2, "cv/state_now/off_auc_per_patient": 0.6})
+    assert sent == []
 
 
 def test_for_an_error_improving_means_going_down():

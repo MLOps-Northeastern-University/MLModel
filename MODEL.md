@@ -609,6 +609,26 @@ and nothing asking for a retrain. Now (Backend `app/scoring/drift.py`, `app/mode
 
 **Why:** OFF is what clinicians act on. Most real users don't have DBS, and only about 20 COPS patients don't, so non-DBS OFF is checked on its own.
 
+**Update (2026-12-05): the gates use the same scores as ranking.** _Decided by Sam Selvaraj._ Run v2 (request 3)
+trained, then no model passed the bias gate, and a look at both gates found them still on the old scores.
+
+- **Release gate:** only the rank score blocks: it must improve (skipped against v1, which has none). It
+  already weighs the parts, so a model much better on most parts and a little worse on one still goes ahead.
+  The parts (OFF, dyskinetic and tremor AUC per patient, state and tremor balanced accuracy) and sleep are
+  watched: one that falls more than 0.05 against the live model sends an alert and is tagged on the run, so
+  the team can roll back. v1's per-patient scores are read from their old `_within` names.
+- **Bias gate:** it judged pooled AUC per group, with a 0.15 gap. Pooled AUC mixes patients, and patients who
+  move less are OFF more often, so a group's pooled AUC mostly says which patients are in it (shuffled labels
+  score 0.36 pooled). It now judges the rank score's parts and sleep, each as the patients' own score averaged
+  over the group. A gap fails only when it's over 0.10 *and* bigger than chance: the patients are shuffled
+  among the groups 2,000 times and the real gap must beat the shuffles with p < 0.05 (with 2 to 10 patients a
+  group, gaps of 0.15 to 0.2 come from which patients are in it). Only the columns that describe the person
+  are judged; visit (which recording session) stays in the report. A group counts only with 5 patients who
+  have the score.
+- On run v2: logistic failed the old bias gate on visit alone (pooled OFF gap 0.179). Against v1, its pooled
+  scores were all higher, and per patient it was 0.024 lower on OFF and 0.026 on tremor: under the 0.05 alert,
+  and v1 was scored on its 2-class state.
+
 ### Experiment order
 
 _Owner: Sam Selvaraj · Decided: 2026-11-11_
