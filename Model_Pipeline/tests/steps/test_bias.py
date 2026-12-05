@@ -55,6 +55,8 @@ def test_a_check_without_its_own_gap_uses_max_recall_gap(tmp_path):
     ({"checks": [{"label": "state_later", "metric": "off_auc"}]}, "unknown label"),
     ({"predictions": "train"}, "cv or test"),
     ({"threshold": 1.5}, "threshold"),
+    ({"judge_columns": ["visit"]}, "judge_columns"),
+    ({"noise_test": {"permutations": 2000, "level": 0.05}}, "noise_test"),
 ])
 def test_bad_settings_are_refused(tmp_path, change, message):
     with pytest.raises(ConfigError, match=message):
@@ -122,6 +124,96 @@ def test_groups_with_too_few_patients_or_hours_are_not_judged():
     [r] = check_gaps(slices, check, ["sex"], opts())
     assert r["status"] == "not_judged" and r["judged_groups"] == ["female"]
     assert set(r["skipped_groups"]) == {"male", "other", "unknown"}
+
+
+# ---- the chance test: is a gap bigger than which patients happen to be in a group? ----------------
+
+NOISE = {"permutations": 2000, "alpha": 0.05, "seed": 0}
+
+
+def per_patient_case(a_values, b_values, mixed=()):
+    """Two groups' per-patient AUCs as check_gaps gets them: the slice scores and the patients."""
+    values = {f"a{i}": v for i, v in enumerate(a_values)} | {f"b{i}": v for i, v in enumerate(b_values)}
+    people = {p: (None if p in mixed else p[0]) for p in values}
+    slices = {"state_now": {"dbs": {
+        g: {"hours": 100, "participants": len(vs), "metrics": {"off_auc_per_patient": float(np.mean(vs))}}
+        for g, vs in (("a", a_values), ("b", b_values))}}}
+    patients = {"state_now": {"off_auc_per_patient": {"dbs": {"values": values, "groups": people}}}}
+    check = [{"label": "state_now", "metric": "off_auc_per_patient", "max_gap": 0.10}]
+    return slices, check, patients
+
+
+def test_a_gap_a_few_patients_explain_passes_the_chance_test():
+    # 4 patients a group, each patient's own AUC all over the place: a 0.2 gap is easily chance.
+    slices, check, patients = per_patient_case([0.9, 0.5, 0.75, 0.55], [0.35, 0.8, 0.45, 0.5])
+    [r] = check_gaps(slices, check, ["dbs"], opts(noise_test=NOISE), patients)
+    assert r["gap"] == pytest.approx(0.15) and r["p_value"] > 0.05 and r["status"] == "pass"
+    assert r["chance_gap_95"] > r["gap"]
+
+
+def test_a_gap_every_patient_shows_fails_the_chance_test():
+    rng = np.random.default_rng(0)
+    slices, check, patients = per_patient_case(list(0.8 + rng.normal(0, 0.03, 12)),
+                                               list(0.55 + rng.normal(0, 0.03, 12)))
+    [r] = check_gaps(slices, check, ["dbs"], opts(noise_test=NOISE), patients)
+    assert r["gap"] > 0.2 and r["p_value"] < 0.01 and r["status"] == "fail"
+
+
+def test_a_real_but_small_gap_still_passes_under_max_gap():
+    slices, check, patients = per_patient_case([0.70] * 12, [0.64] * 12)
+    [r] = check_gaps(slices, check, ["dbs"], opts(noise_test=NOISE), patients)
+    assert r["p_value"] < 0.01 and r["status"] == "pass"           # real, but under 0.10
+
+
+def test_a_column_whose_patients_span_groups_isnt_judged():
+    slices, check, patients = per_patient_case([0.9] * 6, [0.5] * 6, mixed={"a0"})
+    [r] = check_gaps(slices, check, ["dbs"], opts(noise_test=NOISE), patients)
+    assert r["status"] == "not_judged" and "more than one group" in r["reason"]
+
+
+def test_without_the_noise_test_the_gap_alone_decides():
+    slices, check, patients = per_patient_case([0.9, 0.5, 0.75, 0.55], [0.35, 0.8, 0.45, 0.5])
+    [r] = check_gaps(slices, check, ["dbs"], opts(), patients)
+    assert r["status"] == "fail" and "p_value" not in r
+
+
+def test_each_patients_own_auc_averaged_over_seeds():
+    frame = pd.DataFrame({
+        "participant_id": ["p1"] * 4 + ["p2"] * 4 + ["p3"] * 2, "seed": [0] * 10,
+        "y_true": [0, 0, 1, 1, 0, 1, 0, 1, 1, 1],                    # p3 has no OFF hour: left out
+        "off": [0.9, 0.8, 0.2, 0.1, 0.4, 0.6, 0.6, 0.4, 0.3, 0.2],
+        "on": [0.1, 0.2, 0.8, 0.9, 0.6, 0.4, 0.4, 0.6, 0.7, 0.8], "dyskinetic": [0.0] * 10})
+    values = bias.patient_values(frame, "state_now", "off_auc_per_patient")
+    assert values == {"p1": pytest.approx(1.0), "p2": pytest.approx(0.5)}
+
+
+def test_each_patients_own_balanced_accuracy():
+    frame = pd.DataFrame({
+        "participant_id": ["p1"] * 4 + ["p2"] * 2, "seed": [0] * 6,
+        "y_true": [0, 1, 2, 2, 1, 1],                                 # p2 has one answer only: left out
+        "off": [0.8, 0.1, 0.1, 0.6, 0.2, 0.2], "on": [0.1, 0.8, 0.1, 0.2, 0.7, 0.7],
+        "dyskinetic": [0.1, 0.1, 0.8, 0.2, 0.1, 0.1]})
+    values = bias.patient_values(frame, "state_now", "balanced_accuracy_per_patient")
+    assert values == {"p1": pytest.approx((1 + 1 + 0.5) / 3)}
+
+
+def test_a_group_with_too_few_patients_who_have_the_score_isnt_judged():
+    # 6 patients a group, but only one in group a has the score (say, the only one with dyskinetic hours).
+    slices, check, patients = per_patient_case([0.9], [0.5, 0.55, 0.6, 0.5, 0.45])
+    for g in slices["state_now"]["dbs"].values():
+        g["participants"] = 6
+    [r] = check_gaps(slices, check, ["dbs"], opts(noise_test=NOISE, min_participants=5), patients)
+    assert r["status"] == "not_judged" and "who have this score" in r["reason"]
+
+
+def test_only_the_judge_columns_are_judged_the_rest_are_reported(tmp_path, alerts):
+    cfg, data, candidates = trained(tmp_path, kind="imbalance", seed=IMBALANCE_SEED,
+                                    judge_columns=["sex", "age_group"], max_recall_gap=1.0)
+    CheckBias(cfg, MemoryTracker()).run(candidates, data=data, split=SPLIT)
+    report = json.loads((tmp_path / "bias" / "bias.json").read_text(encoding="utf-8"))
+    result = report["candidates"]["fake_hourly"]
+    assert {c["column"] for c in result["checks"]} == {"sex", "age_group"}
+    assert "dbs" in result["slices"]["state_now"]                  # still in the report
 
 
 def test_a_check_naming_a_score_the_label_lacks_is_an_error():

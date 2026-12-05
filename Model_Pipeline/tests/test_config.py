@@ -82,11 +82,16 @@ def test_bad_candidate_names_are_refused(tmp_path, chosen, match):
 
 
 def test_the_gates_are_at_their_real_settings():
-    # No validation floors (2026-12-03): a model replaces the live one when it ranks better. A 0.15 AUC gap.
+    # No validation floors (2026-12-03): a model replaces the live one when it ranks better.
+    # 2026-12-05: the bias gate judges the rank score's parts per patient, over 0.10 and beyond chance, on
+    # the columns that describe the person; the release gate blocks on the rank score alone.
     cfg = load_config()
     assert cfg["validation_gate"]["min"] == {}
     assert [(c["label"], c["metric"], c["max_gap"]) for c in cfg["bias"]["checks"]] == [
-        ("state_now", "off_auc", 0.15), ("tremor_now", "any_tremor_auc", 0.15), ("sleep_now", "asleep_auc", 0.15)]
-    assert len(cfg["release_gate"]["rules"]) == 7
-    assert cfg["release_gate"]["rules"][0] == {"metric": "cv/overall/rank_score", "must_improve": True}
+        ("state_now", "off_auc_per_patient", 0.10), ("state_now", "dyskinetic_auc_per_patient", 0.10),
+        ("state_now", "balanced_accuracy_per_patient", 0.10), ("tremor_now", "any_tremor_auc_per_patient", 0.10),
+        ("tremor_now", "balanced_accuracy_per_patient", 0.10), ("sleep_now", "asleep_auc_per_patient", 0.10)]
+    assert cfg["bias"]["noise_test"] == {"permutations": 2000, "alpha": 0.05, "seed": 0}
+    assert "visit" in cfg["bias"]["slice_columns"] and "visit" not in cfg["bias"]["judge_columns"]
+    assert cfg["release_gate"]["rules"] == [{"metric": "cv/overall/rank_score", "must_improve": True}]
     assert cfg["selection"]["metric"] == "cv/overall/rank_score"

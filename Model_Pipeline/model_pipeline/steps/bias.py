@@ -7,9 +7,15 @@ For every candidate train trained, from its predictions (artifacts/predictions/<
     2. score each group with Fairlearn's MetricFrame, using the same scores as everyone else
        (core/metrics.label_scores), plus each question's recall, precision and false-positive rate
        at bias.threshold. Each seed is scored on its own and the seeds averaged, as cv scores are;
-    3. the gate (bias.checks): for each check and slice column, the gap between the best and worst
-       judged group. A group is judged only with min_slice_rows hours and min_slice_participants
-       patients: most slices describe the person, so a group of one patient measures that person;
+    3. the gate (bias.checks): for each check and judged column (bias.judge_columns, the columns that
+       describe the person; a column like visit is sliced and reported but not judged), the gap between
+       the best and worst judged group. A group is judged only with min_slice_rows hours and
+       min_slice_participants patients: most slices describe the person, so a group of one patient
+       measures that person. With bias.noise_test, a per-patient score (<question>_auc_per_patient)
+       fails only when the gap is over max_gap *and* bigger than chance: the patients are shuffled
+       among the groups (group sizes kept) many times, and the gap must beat the shuffles with
+       p < alpha. With 2 to 10 patients a group, a gap of 0.15 to 0.2 often comes from which patients
+       happen to be in a group, not from the group;
     4. mitigation, for a candidate that fails: cross-validate it again with reweighted training hours
        (Kamiran and Calders' reweighing over the failing columns, computed on each fold's training
        patients only), check the result the same way, refit it on every development patient and
@@ -51,7 +57,7 @@ import pandas as pd
 
 from model_pipeline.alerts import notify
 from model_pipeline.core.errors import ConfigError, GateError, SchemaError
-from model_pipeline.core.metrics import QUESTIONS, higher_is_better, label_scores, mean_scores
+from model_pipeline.core.metrics import QUESTIONS, auc, balanced_accuracy, higher_is_better, label_scores, mean_scores
 from model_pipeline.core.targets import HOUR_INDEX, LABEL_NAMES, PARTICIPANT, get_target, parse_label
 from model_pipeline.experiments import concat, fresh, named, rows, score, slug
 from model_pipeline.utils.file_io import read_json, write_json
@@ -95,12 +101,30 @@ def settings(cfg):
     source = section.get("predictions", "cv")
     if source not in ("cv", "test"):
         raise ConfigError(f"bias.predictions must be cv or test, not {source!r}")
+    judge = section.get("judge_columns", columns)
+    if not isinstance(judge, list) or not all(isinstance(c, str) for c in judge):
+        raise ConfigError("bias.judge_columns must be a list of slice_columns")
+    unsliced = [c for c in judge if c not in columns]
+    if unsliced:
+        logger.warning("bias.judge_columns %s aren't in slice_columns, so they aren't judged", unsliced)
+    judge = [c for c in judge if c in columns]
+    if not judge:
+        raise ConfigError("bias.judge_columns must name at least one of slice_columns")
+    noise = section.get("noise_test")
+    if noise is not None:
+        if not isinstance(noise, dict) or set(noise) - {"permutations", "alpha", "seed"}:
+            raise ConfigError("bias.noise_test must be {permutations, alpha, seed}")
+        noise = {"permutations": int(number(noise, "permutations", 2000, low=100)),
+                 "alpha": number(noise, "alpha", 0.05, low=0, high=1),
+                 "seed": int(number(noise, "seed", 0, low=0))}
     mitigation = section.get("mitigation") or {}
     names = mitigation.get("candidates") or []
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise ConfigError("bias.mitigation.candidates must be a list of candidate names")
     return {
         "slice_columns": columns,
+        "judge_columns": judge,
+        "noise_test": noise,
         "checks": checks,
         "min_rows": int(number(section, "min_slice_rows", 20, low=1)),
         "min_participants": int(number(section, "min_slice_participants", 2, low=1)),
@@ -280,11 +304,14 @@ def _finite_or_none(v):
 
 # ---- the gate -----------------------------------------------------------------------------------
 
-def check_gaps(slices_by_label, checks, columns, opts):
+def check_gaps(slices_by_label, checks, columns, opts, patients=None):
     """One result per check and slice column: the gap between the best and worst judged group.
 
     status is "fail" when the gap is over max_gap, "pass" when it isn't, and "not_judged" when fewer
-    than two groups have enough hours, patients and a score.
+    than two groups have enough hours, patients and a score. With opts["noise_test"] and the
+    patients' own values for a per-patient score (patients[label][metric][column], from
+    patient_values), a gap over max_gap fails only when it beats chance too (p_value < alpha); a
+    column whose patients fall in more than one group isn't a grouping of people and isn't judged.
 
     Raises:
         ConfigError: A check names a score its label doesn't have.
@@ -313,23 +340,140 @@ def check_gaps(slices_by_label, checks, columns, opts):
             best = (max if better else min)(judged, key=judged.get)
             worst = (min if better else max)(judged, key=judged.get)
             gap = abs(judged[best] - judged[worst])
-            results.append({**result, "gap": gap, "best_group": best, "worst_group": worst,
-                            "best": judged[best], "worst": judged[worst],
-                            "status": "fail" if gap > check["max_gap"] else "pass"})
+            result = {**result, "gap": gap, "best_group": best, "worst_group": worst,
+                      "best": judged[best], "worst": judged[worst]}
+            noise = opts.get("noise_test")
+            people = ((patients or {}).get(label, {}).get(metric, {}).get(column)
+                      if noise and metric.endswith("_per_patient") else None)
+            if people is not None:
+                test = gap_noise(people, set(judged), better, noise, opts["min_participants"])
+                if test.get("mixed"):
+                    results.append({**result, "status": "not_judged", "gap": None,
+                                    "reason": f"{test['mixed']} patients have hours in more than one group: "
+                                              "not a grouping of people"})
+                    continue
+                if test.get("too_few"):
+                    results.append({**result, "status": "not_judged", "gap": None,
+                                    "reason": f"fewer than two groups with {opts['min_participants']} patients "
+                                              f"who have this score ({test['too_few']})"})
+                    continue
+                # The gap and groups as the patients' own scores give them: the numbers the test judged.
+                gap = test["observed"]
+                result.update(gap=gap, best_group=test["best_group"], worst_group=test["worst_group"],
+                              best=test["best"], worst=test["worst"], judged_groups=test["groups"],
+                              p_value=test["p_value"], chance_gap_95=test["chance_gap_95"])
+                failing = gap > check["max_gap"] and test["p_value"] < noise["alpha"]
+            else:
+                failing = gap > check["max_gap"]
+            results.append({**result, "status": "fail" if failing else "pass"})
     return results
+
+
+def patient_values(frame, label, metric):
+    """{patient: value} for a per-patient score the gate can test for chance: <question>_auc_per_patient
+    (each patient's own AUC) or balanced_accuracy_per_patient (each patient's own balanced accuracy),
+    averaged over seeds. A patient with only one answer is left out, as core/metrics leaves them out.
+    None for any other score.
+    """
+    target, _ = parse_label(label)
+    classes = list(get_target(target).classes)
+    if metric == "balanced_accuracy_per_patient":
+        def one(y, probs):
+            return balanced_accuracy(y.astype(int), probs.argmax(axis=1), len(classes)) \
+                if len(np.unique(y)) >= 2 else math.nan
+    elif metric.endswith("_auc_per_patient") and metric[:-len("_auc_per_patient")] in QUESTIONS[target]:
+        members = QUESTIONS[target][metric[:-len("_auc_per_patient")]]
+
+        def one(y, probs):
+            yes = np.isin(y, members)
+            return auc(yes, probs[:, list(members)].sum(axis=1)) if yes.any() and not yes.all() else math.nan
+    else:
+        return None
+    known = frame[~frame["y_true"].isna()]
+    values = {}
+    for pid, own in known.groupby(PARTICIPANT):
+        per_seed = [one(part["y_true"].to_numpy(float), part[classes].to_numpy(float))
+                    for _, part in own.groupby("seed")]
+        per_seed = [v for v in per_seed if math.isfinite(v)]
+        if per_seed:
+            values[pid] = float(np.mean(per_seed))
+    return values
+
+
+def patient_groups(frame, column):
+    """{patient: group}, or the group None for a patient whose hours fall in more than one group."""
+    out = {}
+    for pid, groups in frame.groupby(PARTICIPANT)[column].unique().items():
+        out[pid] = str(groups[0]) if len(groups) == 1 else None
+    return out
+
+
+def gap_noise(people, judged, better, noise, min_participants=1):
+    """The gap between groups by the patients' own scores, and how likely a gap that big is by chance.
+
+    people: {"values": {patient: value}, "groups": {patient: group or None}}. Only the judged groups
+    count, and of those only the ones with at least min_participants patients who have the score (a
+    group where one patient has dyskinetic hours says nothing about the group). The gap is between
+    the best and worst group's mean. The patients are then shuffled among those groups (each group
+    keeps its size) noise["permutations"] times; p_value is the share of shuffles whose gap is at least
+    the real one, with the +1 correction so it's never 0.
+
+    Returns {"mixed": n} when n patients have hours in more than one group, {"too_few": "..."} when
+    fewer than two groups are left, else observed, best/worst group and mean, groups, p_value and
+    chance_gap_95 (the gap 95% of shuffles stay under).
+    """
+    groups = people["groups"]
+    mixed = sum(1 for g in groups.values() if g is None)
+    if mixed:
+        return {"mixed": mixed}
+    pids = [p for p, v in people["values"].items() if groups.get(p) in judged and math.isfinite(v)]
+    counts = {g: sum(groups[p] == g for p in pids) for g in judged}
+    kept = sorted(g for g, n in counts.items() if n >= min_participants)
+    if len(kept) < 2:
+        return {"too_few": ", ".join(f"{g}: {n}" for g, n in sorted(counts.items()))}
+    pids = [p for p in pids if groups[p] in kept]
+    labels = np.array([groups[p] for p in pids])
+    values = np.array([people["values"][p] for p in pids], dtype=float)
+
+    def means(assign):
+        return {g: float(values[assign == g].mean()) for g in kept}
+
+    real = means(labels)
+    best = (max if better else min)(real, key=real.get)
+    worst = (min if better else max)(real, key=real.get)
+    observed = abs(real[best] - real[worst])
+    rng = np.random.default_rng(noise["seed"])
+    shuffled = []
+    for _ in range(noise["permutations"]):
+        m = means(rng.permutation(labels)).values()
+        shuffled.append(max(m) - min(m))
+    shuffled = np.array(shuffled)
+    p = float((1 + np.sum(shuffled >= observed - 1e-12)) / (len(shuffled) + 1))
+    return {"observed": observed, "best_group": best, "worst_group": worst, "best": real[best],
+            "worst": real[worst], "groups": kept, "p_value": p,
+            "chance_gap_95": float(np.quantile(shuffled, 0.95))}
 
 
 def evaluate_candidate(frames, slices, opts):
     """Slice scores, overall scores and the gate for one candidate's predictions."""
     columns = opts["slice_columns"]
-    by_label, overall = {}, {}
+    judge = opts.get("judge_columns", columns)
+    by_label, overall, people = {}, {}, {}
     for label, table in frames.items():
         scored = attach_slices(scored_rows(table, opts["predictions"]), slices, columns)
         if scored.empty:
             continue
         overall[label] = overall_scores(scored, label, opts["threshold"])
         by_label[label] = {c: slice_scores(scored, label, c, opts["threshold"]) for c in columns}
-    checks = check_gaps(by_label, opts["checks"], columns, opts)
+        if opts.get("noise_test"):
+            for check in opts["checks"]:
+                if check["label"] != label or not check["metric"].endswith("_per_patient"):
+                    continue
+                values = patient_values(scored, label, check["metric"])
+                if values is not None:
+                    people.setdefault(label, {})[check["metric"]] = {
+                        c: {"values": values, "groups": patient_groups(scored, c)} for c in judge}
+    checks = check_gaps(by_label, opts["checks"], judge, opts, people)
     judged = sum(c["status"] != "not_judged" for c in checks)
     failed = any(c["status"] == "fail" for c in checks)
     return {"passed": judged > 0 and not failed, "judged": judged, "checks": checks,
@@ -591,6 +735,7 @@ class CheckBias:
     def _alert(self, results):
         lines = [f"{name}: {c['label']}/{c['metric']} by {c['column']}: {c['worst_group']} {c['worst']:.3f} "
                  f"vs {c['best_group']} {c['best']:.3f}, gap {c['gap']:.3f} > {c['max_gap']}"
+                 + (f" (p = {c['p_value']:.3f})" if c.get("p_value") is not None else "")
                  for name, r in results.items() for c in r["checks"] if c["status"] == "fail"]
         lines += [f"{name}: nothing could be judged (too few hours or patients in every group)"
                   for name, r in results.items() if not r["judged"]]
@@ -614,6 +759,7 @@ def with_gate(candidate, result):
     c["gates_passed"] = all(gates.values())
     c["bias"] = {"passed": result["passed"], "judged": result["judged"],
                  "failed": [f"{r['label']}/{r['metric']} by {r['column']}: gap {r['gap']:.3f} > {r['max_gap']}"
+                            + (f" (p = {r['p_value']:.3f})" if r.get("p_value") is not None else "")
                             for r in result["checks"] if r["status"] == "fail"],
                  "not_judged": sum(r["status"] == "not_judged" for r in result["checks"])}
     return c
@@ -640,7 +786,13 @@ def render_report(report):
              f"{', '.join(f'`{c}`' for c in opts['slice_columns'])}. A group is judged with at least "
              f"{opts['min_rows']} scored hours and {opts['min_participants']} patients; the rest are reported "
              "but not judged. Recall, precision and false-positive rate count P(yes) at or above "
-             f"{opts['threshold']} as yes.", "", "## Gate", "",
+             f"{opts['threshold']} as yes. The gate judges "
+             f"{', '.join(f'`{c}`' for c in opts.get('judge_columns', opts['slice_columns']))}; the other slices "
+             "are reported only."
+             + (f" A per-patient score fails only when its gap is over the allowed one and also beats chance: "
+                f"the patients are shuffled among the groups {opts['noise_test']['permutations']} times, and "
+                f"the real gap must be bigger than the shuffles' with p < {opts['noise_test']['alpha']}."
+                if opts.get("noise_test") else ""), "", "## Gate", "",
              "| Candidate | Result | Failed checks | Not judged |", "| --- | --- | --- | --- |"]
     for name, r in report["candidates"].items():
         failed = sum(c["status"] == "fail" for c in r["checks"])
@@ -650,14 +802,16 @@ def render_report(report):
     lines.append("")
 
     for name, r in report["candidates"].items():
-        lines += [f"## {name}", "", "| Check | Slice | Gap | Allowed | Worst group | Best group | Result |",
-                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        lines += [f"## {name}", "",
+                  "| Check | Slice | Gap | Allowed | Chance p | Gap by chance (95%) | Worst group | Best group "
+                  "| Result |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for c in r["checks"]:
             worst = f"{c['worst_group']} ({c['worst']:.3f})" if c.get("worst_group") else "-"
             best = f"{c['best_group']} ({c['best']:.3f})" if c.get("best_group") else "-"
             status = {"fail": "**fail**", "pass": "pass", "not_judged": "not judged"}[c["status"]]
             lines.append(f"| {c['label']}/{c['metric']} | {c['column']} | {_fmt(c['gap'])} | {c['max_gap']} | "
-                         f"{worst} | {best} | {status} |")
+                         f"{_fmt(c.get('p_value'))} | {_fmt(c.get('chance_gap_95'))} | {worst} | {best} | {status} |")
         lines.append("")
         for label in sorted({c["label"] for c in r["checks"]} & set(r["slices"])):
             metrics = list(dict.fromkeys(c["metric"] for c in opts["checks"] if c["label"] == label))
@@ -729,7 +883,7 @@ def plot_results(results, opts, folder):
                 groups = r["slices"][label][column]
                 names = sorted(groups)
                 values = [groups[g]["metrics"].get(metric) for g in names]
-                c = by_check[(label, metric, column)]
+                c = by_check.get((label, metric, column)) or {"status": "reported", "gap": None}
                 judged = set(c.get("judged_groups", []))
                 ax.bar(range(len(names)), [v if v is not None else 0 for v in values],
                        color=["tab:blue" if g in judged else "lightgrey" for g in names])
@@ -739,7 +893,8 @@ def plot_results(results, opts, folder):
                 if overall is not None:
                     ax.axhline(overall, color="black", linestyle="--", linewidth=0.8)
                 failed = c["status"] == "fail"
-                ax.set_title(f"{column}\ngap {_fmt(c['gap'])}" + (" FAIL" if failed else ""), fontsize=8,
+                heading = "reported only" if c["status"] == "reported" else f"gap {_fmt(c['gap'])}"
+                ax.set_title(f"{column}\n{heading}" + (" FAIL" if failed else ""), fontsize=8,
                              color="tab:red" if failed else "black")
                 ax.set_xticks(range(len(names)))
                 ax.set_xticklabels(names, rotation=45, ha="right", fontsize=7)
