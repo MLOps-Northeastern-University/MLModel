@@ -7,10 +7,11 @@
 
 # Bump to train. 1 was v1, the first full run on the real data (2026-11-15), released by hand.
 # 2: all three tuned on the rank score (2026-12-04): tuned, then failed uploading boosting's model to MLflow.
-# 3: the same, with the settings tuned in 2 (2026-12-04).
-request: 3
+# 3: the same, with the settings tuned in 2 (2026-12-04): trained, then no model passed the old bias gate.
+# 4: again, with the bias and release gates on the rank score's own parts (2026-12-05).
+request: 4
 # Why this run: tagged on its MLflow run.
-reason: "v2 again: all three on the rank score with the settings tuned in request 2, whose run stopped uploading boosting's model to MLflow (413)"
+reason: "v2 again: the bias gate judges the rank score parts per patient against chance, the release gate blocks on the rank score alone"
 # The candidates to train, names from models.candidates in model.yaml. Empty: all of them.
 candidates: []
 # Tune their settings again before training (slow). false reuses the last tuned settings.

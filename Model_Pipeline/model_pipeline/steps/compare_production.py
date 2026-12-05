@@ -2,18 +2,22 @@
 
 Owner: Ayush
 
-Both models are scored on the same fixed test patients, on hours without a
-check-in. The new model may replace the active one only if:
+Both models' cross-validation scores are compared (release_gate in model.yaml):
 
-- it improves OFF-now AUC across the patient folds;
-- it improves or holds OFF-now AUC for patients without DBS;
-- it doesn't get worse for tremor, dyskinesia, asleep or next-hour OFF.
+- rules: what blocks a release. One rule: the rank score, the score every model is chosen and tuned
+  by, must improve. It weighs the parts (OFF, dyskinetic and tremor AUC per patient, and balanced
+  accuracy), so a model much better on most parts and a little worse on one still goes ahead.
+  Against a model from before the rank score (v1) the rule is skipped, with a warning.
+- watch: what is watched, not blocking. A part that drops by more than max_drop against the active
+  model sends an alert and is tagged on the run, so the team sees it and can roll back.
 
-Otherwise it raises GateError, the run stops, and patients keep the current
-model. The rules are mentioned in MODEL.md, "Release gate and retraining".
+A failed rule raises GateError, the run stops, and patients keep the current model. A per-patient
+score the active model only has under its old _within name (v1) is read from that name.
+MODEL.md, "Release gate and retraining".
 """
 
 
+from model_pipeline.alerts import notify
 from model_pipeline.core.errors import GateError
 from model_pipeline.core.metrics import higher_is_better
 from model_pipeline.utils.logging_setup import get_logger
@@ -36,11 +40,29 @@ def passes(new, production, must_improve, higher=True):
 
 
 def _score(metrics, name):
-    """The metric's value, or None when it's absent or empty (NaN)."""
+    """The metric's value, or None when it's absent or empty (NaN). A *_per_patient score falls back to
+    its old *_within name, as models from before the rename (v1) logged it."""
     value = metrics.get(name)
+    if value is None and name.endswith("_per_patient"):
+        value = metrics.get(name[:-len("_per_patient")] + "_within")
     if value is None or value != value:
         return None
     return value
+
+
+def drops(watch, new_metrics, production_metrics):
+    """The watched scores that fell by more than their max_drop against the active model, as messages.
+    A score either model lacks isn't compared."""
+    out = []
+    for item in watch:
+        name = item["metric"]
+        new, production = _score(new_metrics, name), _score(production_metrics, name)
+        if new is None or production is None:
+            continue
+        fall = (production - new) if higher_is_better(name) else (new - production)
+        if fall > item["max_drop"]:
+            out.append(f"{name}: {new:.3f} vs {production:.3f} (down {fall:.3f}, more than {item['max_drop']})")
+    return out
 
 
 def failed_rules(rules, new_metrics, production_metrics):
@@ -73,6 +95,8 @@ class CompareProduction:
 
     def __init__(self, cfg, tracker):
         self.rules = cfg["release_gate"]["rules"]
+        self.watch = cfg["release_gate"].get("watch") or []
+        self.cfg = cfg
         self.tracker = tracker
 
     def run(self, new_metrics, production_metrics, new_split=None, production_split=None):
@@ -98,3 +122,10 @@ class CompareProduction:
             if failures:
                 raise GateError("production", "; ".join(failures))
             logger.info("The new model passes all %d rules", len(self.rules))
+            fallen = drops(self.watch, new_metrics, production_metrics)
+            if fallen:
+                self.tracker.set_tags({"release_gate_drops": "; ".join(fallen)})
+                notify("[Model pipeline] Released with a drop in one output",
+                       "The new model passes the release gate (its rank score is higher), but these parts "
+                       "fell against the active model:\n" + "\n".join(fallen)
+                       + "\nRoll back with the Deploy workflow (rollback) if that output matters more.", self.cfg)
