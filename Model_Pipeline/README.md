@@ -2,12 +2,14 @@
 
 Trains the model behind Careportal's symptom timeline. From the watch's movement, the doses and the check-ins, it estimates each hour whether the patient is asleep, their waking state (the diary's kinesia score, OFF to dyskinetic) and their tremor, now and in the next hour. It reads the data pipeline's outputs, trains and tunes with participant-grouped splits, checks for bias, and packages the chosen model as a bundle for the model registry. The model runs on the server, not the phone ([MODEL.md](../MODEL.md), "On the phone").
 
-> **Status:** in progress.
+> **Status:** built and deployed.
 >
 > - **Built:** the contracts in `core/` (with the shared scores, `core/metrics.py`), the data loader, the patient split, three model families and the registry, training, tuning, hyperparameter sensitivity, the MLflow tracker, and selection, export, registry and the release gate (P4), and evaluate with the validation gate (P1).
-> - **Built (P3):** the bias step (slices, gate, reweighing) and the explain step (Shapley values over input groups, ablation), tested on synthetic data and a small test model family.
+> - **Built (P3):** the bias step (slices, gate, reweighing) and the explain step (Shapley values over input groups, ablation).
 > - **Wired (P5):** the run command goes through every step with alerts, and runs on GitHub Actions against the team's GCP project, logged to the hosted MLflow. It calls every real step in order: train, evaluate, bias, explain, select, compare, export, register.
+> - **Deployed:** the inference engine ([`serving/`](serving/)) on Cloud Run serves the registry's active version to the Backend; `deploy.yml` checks each release on it and rolls back a bad one; the Backend's nightly drift check can start a retrain.
 > - **Run on the real data (2026-11-15):** the data pipeline on 60 participants through Airflow, then tuning, training, evaluate, bias, explain, select, export and register on a GCP GPU machine, logged to the hosted MLflow. See [Training on the real data](#training-on-the-real-data-2026-11-15).
+> - **Gates on the rank score's parts (2026-12-05):** the bias gate judges each patient's own scores per group against chance, and the release gate blocks on the rank score alone and alerts on a part that drops. See [The gates now](#the-gates-now).
 > - **Still a docstring:** `models/composite.py`.
 >
 > Each module says what it's for and who owns it.
@@ -142,9 +144,9 @@ Everything runs in the GCP project `team17-mlops-neu`, region `us-central1`. It'
 | Training data (DVC remote) | `gs://team17-mlops-neu-training-data/cops-dvc` |
 | MLflow server | Cloud Run service `mlflow`, private |
 | MLflow runs, parameters and metrics | Cloud SQL instance `mednova-db`, database `mlflow` |
-| MLflow files: plots, reports, bundles of each run | `gs://team17-mlops-neu-models/mlflow` |
+| MLflow files: plots, reports, bundles of each run | `gs://team17-mlops-neu-models/mlflow`. A file over 30 MB isn't uploaded (Cloud Run refuses a request over 32 MiB): the run's `skipped_artifacts` tag names it, and it stays in the run's outputs, which export reads |
 | Released bundles | `gs://team17-mlops-neu-models/parkinsons-risk/v<N>/` and `active.json`. CI sets `MODEL_REGISTRY` to the bucket; on a laptop it's `paths.registry_dir`, a local folder. `python -m model_pipeline.steps.register status` or `rollback` |
-| Images | Artifact Registry `ml`: `mlflow` (the server, from `mlflow/Dockerfile`); `airflow`, `data` and `model`, which `model.yml` builds for the training VM when their folder changes; and `api`, the Backend's |
+| Images | Artifact Registry `ml`: `mlflow` (the server, from `mlflow/Dockerfile`); `airflow`, `data` and `model`, which `model.yml` builds for the training VM when their folder changes; `engine`, which `engine.yml` builds and rolls out; and `api`, the Backend's |
 
 To use any of it, a teammate needs Editor on the project, and to run once:
 
@@ -193,7 +195,7 @@ machine_type: ""                            # optional: n1-standard-16
 zone: ""                                    # optional: us-central1-b
 ```
 
-**Retraining on drift:** the Backend scores every patient's hours with the released model and checks prediction drift each night: the PSI of the live P(OFF) against the bundle's `stats.json` `prediction_reference` (how often the model said each P(OFF) band on its out-of-fold training hours). Over 0.25 for 3 nights in a row, with 5+ patients, it writes a report to `gs://team17-mlops-neu-training-data/drift/`. [`drift.yml`](../.github/workflows/drift.yml), hourly, opens a GitHub issue from it, "retrain in 24 h unless closed" ([`.github/scripts/drift_retrain.sh`](../.github/scripts/drift_retrain.sh)). Closing the issue rejects the retrain; one still open after 24 hours starts this workflow on `main` for the drifting model's candidate, releasing if it passes every gate. At most one drift retrain a week. Neither the Backend nor the VM holds a GitHub credential.
+**Retraining on drift:** the Backend scores every patient's hours with the released model and checks prediction drift each night: the PSI of the live P(OFF), P(dyskinetic) and P(any tremor), each against the bundle's `stats.json` `prediction_references` (how often the model gave each band on its out-of-fold training hours; a bundle from before them has only P(OFF)'s, `prediction_reference`). Any of the three over 0.25 for 3 nights in a row, with 5+ patients and 200+ hours, it writes a report to `gs://team17-mlops-neu-training-data/drift/`. [`drift.yml`](../.github/workflows/drift.yml), hourly, opens a GitHub issue from it, "retrain in 24 h unless closed" ([`.github/scripts/drift_retrain.sh`](../.github/scripts/drift_retrain.sh)). Closing the issue rejects the retrain; one still open after 24 hours starts this workflow on `main` for the drifting model's candidate, releasing if it passes every gate. At most one drift retrain a week. Neither the Backend nor the VM holds a GitHub credential.
 
 ### Deploying a release
 
@@ -224,10 +226,10 @@ What each requirement runs on, and where to see it:
 |---|---|---|
 | **7.1** Training starts from CI | `model.yml`: a merge that bumps `retrain.yaml`, or a run by hand, makes a GPU or CPU VM on GCP through Workload Identity Federation (no key file), which runs the model DAG in Airflow, logged to the hosted MLflow | The run of 2026-11-13 went through every step in the hosted MLflow; the VM's runs once `infra/` is applied |
 | **7.2** Validation gate | `steps/evaluate.py`: a candidate fails when a metric in `validation_gate.min` is missing or below it | The real run of 2026-11-15: failed for both candidates (see [The gates](#the-gates)) |
-| **7.3** Bias detection, alert or block | `steps/bias.py`: groups of 5+ patients, AUC gap over 0.15 fails; a failure emails the team, and no passing candidate stops the release | The real run: failed for both, so select stopped the run |
+| **7.3** Bias detection, alert or block | `steps/bias.py`: each patient's own scores averaged per group (groups of 5+ patients, on the columns that describe the person); a gap over 0.10 that also beats chance (2,000 shuffles, p < 0.05) fails; a failure emails the team and is retrained with reweighing, and no passing candidate stops the release. See [The gates now](#the-gates-now) | The real run of 2026-11-15 (the old gate): failed for both, so select stopped the run |
 | **7.4** Registry push | `steps/register.py`: the bundle goes to `gs://team17-mlops-neu-models/parkinsons-risk/v<N>/`, with `active.json` naming the version in use | v1 is there, released by hand as an override after the gates failed (tagged `manual_release` in MLflow) |
 | **7.5** Alerts | `run_model_pipeline.py` emails on a failed gate, a crash and finished training; `model.yml` on any other failed step; the settings are GitHub secrets | [Alerts](#alerts) |
-| **7.6** Rollback | `steps/compare_production.py`: a model worse than the active one on any `release_gate.rules` metric is never exported or released; after a release, `deploy.yml` rolls back on its own when the engine refuses the version or its smoke test fails; by hand, Actions → Deploy → `rollback`, or `python -m model_pipeline.steps.register rollback` | The release gate's tests, `tests/test_deploy.py`, and `python -m model_pipeline.deploy history` |
+| **7.6** Rollback | `steps/compare_production.py`: a model whose rank score doesn't beat the active one's is never exported or released, and one released with a part of its score down more than 0.05 alerts the team to roll back; after a release, `deploy.yml` rolls back on its own when the engine refuses the version or its smoke test fails; by hand, Actions → Deploy → `rollback`, or `python -m model_pipeline.steps.register rollback` | The release gate's tests, `tests/test_deploy.py`, and `python -m model_pipeline.deploy history` |
 
 ### Settings
 
@@ -254,13 +256,14 @@ To send alerts from your own machine, put the five alert settings in `Model_Pipe
 
 | When | Sent by | Subject |
 |---|---|---|
-| A gate fails | the run command | `The production gate failed`, with the reason, such as `cv/state_now/off_auc: 0.500 vs 0.500` |
+| A gate fails | the run command | `The production gate failed`, with the reason, such as `cv/overall/rank_score: 0.180 vs 0.210` |
 | The run crashes on an unexpected error | the run command | `Run crashed: <error>`, with the stack trace |
+| The new model passes the release gate, but a watched part of its score (or sleep) fell more than 0.05 against the active model | the release gate (compare) | `[Model pipeline] Released with a drop in one output`, naming each part and how to roll back |
 | Training finishes and a model is released | the run command | `parkinsons-risk v<N> released` |
 | Training finishes, every gate passed, nothing released (`--no-register`) | the run command | `Training finished, every gate passed` |
 | Any other CI step fails: install, GCP sign-in, image push | `model.yml` | `CI job failed` |
 
-So every run sends exactly one email: how it finished, or why it stopped. An alert that can't be sent is logged and never fails the run. Slack works the same way with `SLACK_WEBHOOK_URL`, but the team uses email.
+So every run sends one email on how it finished or why it stopped, plus the drop alert when a release has one. An alert that can't be sent is logged and never fails the run. Slack works the same way with `SLACK_WEBHOOK_URL`, but the team uses email.
 
 ### Training data (DVC)
 
@@ -482,7 +485,7 @@ python -m model_pipeline.steps.explain   # after bias: explains each final model
 
 | Step | Config | What it does | Writes |
 |---|---|---|---|
-| `bias` | `bias:` | Joins each predicted hour to its patient's groups (`slice_columns`, from the hours table or else the patients table) and scores every group with Fairlearn's `MetricFrame`, using `core/metrics.py`'s scores plus each question's recall, precision and false-positive rate. Each check in `bias.checks` fails when the gap between the best and worst judged group is over its `max_gap`. A group is judged only with `min_slice_rows` hours and `min_slice_participants` patients. A failing candidate alerts and is retrained with reweighing as `<name>_reweighted`, a new candidate. No candidate passing raises `GateError` | `artifacts/bias/`: `bias.json`, `bias_report.md`, `plots/`; the updated `artifacts/candidates.json` |
+| `bias` | `bias:` | Joins each predicted hour to its patient's groups (`slice_columns`, from the hours table or else the patients table) and scores every group with Fairlearn's `MetricFrame`, using `core/metrics.py`'s scores plus each question's recall, precision and false-positive rate. Each check in `bias.checks` is a part of the rank score or sleep, as each patient's own score averaged over the group, and is judged on the `judge_columns` only (the ones that describe the person; visit is reported, not judged). It fails when the gap between the best and worst judged group is over its `max_gap` *and* bigger than chance (`noise_test`: the patients shuffled among the groups 2,000 times, p < 0.05). A group is judged only with `min_slice_rows` hours and `min_slice_participants` patients who have the score. A failing candidate alerts and is retrained with reweighing as `<name>_reweighted`, a new candidate. No candidate passing raises `GateError` | `artifacts/bias/`: `bias.json`, `bias_report.md`, `plots/`; the updated `artifacts/candidates.json` |
 | `explain` | `explain:` | Exact Shapley values over each model's input groups (movement, doses and check-ins, patient fields, hourly features) for P(OFF), P(any tremor) and P(asleep), and the AUC drop when one group is left out | `artifacts/explain/<candidate>/` (`shap.json`, `shap.png`, `ablation.png`), `explain_report.md` |
 
 - **One candidates file, passed along.** Bias reads `artifacts/candidates.json` and writes it back with each candidate's `gates["bias"]` and `gates_passed`, which is true only when every gate passed, so select skips a candidate that failed bias. Evaluate's earlier `gates_passed` is kept as `gates["validation"]` and never overwritten. A `_reweighted` candidate, which evaluate never saw, is held to the same `validation_gate.min`.
@@ -490,6 +493,17 @@ python -m model_pipeline.steps.explain   # after bias: explains each final model
 - **Out-of-fold predictions by default** (`bias.predictions: cv`), so every development patient counts and the test patients stay unseen.
 - **Reweighing fixes imbalance, not weak signal.** It weights each group's answers as if group and answer were independent (Kamiran and Calders), with weights from each fold's training patients only. It closes a gap a model learned from who is usually OFF; it can't close one where the movement shows OFF less clearly for a group. The report shows both gaps and the selection metric's change, so the trade-off is visible.
 - **Leaving a group out** shuffles it (movement within each patient, hourly features within each patient), removes it (events) or swaps it with another patient's (patient fields), repeated `explain.repeats` times.
+
+### The gates now
+
+Since 2026-12-05 every gate judges the scores the model is chosen by (`selection.metric`, the rank score, and its parts: OFF, dyskinetic and tremor AUC per patient, and state and tremor balanced accuracy). [MODEL.md](../MODEL.md), "Release gate and retraining", has the reasons.
+
+| Gate | When it fails | Setting (`config/model.yaml`) |
+|---|---|---|
+| **Leakage check** (train) | A candidate fitted to shuffled labels scores far from chance | `train.leakage_check`: every candidate, per-patient state and tremor AUC between 0.4 and 0.6. Sleep and pooled AUCs aren't judged: they follow how much the wrist moves even with no leak |
+| **Validation gate** (evaluate) | A metric in `validation_gate.min` is missing or below it | None set (`min: {}`): a model replaces the live one only when it ranks better, so no fixed floor is needed yet |
+| **Bias gate** (bias) | One patient group scores much worse than another, more than chance explains | `bias.checks`: the five parts and sleep, per patient, averaged per group of 5+ patients, on `sex`, `age_group`, `dbs`, `hoehn_yahr` and `pd_subtype`. A gap over 0.10 fails only if it beats 2,000 shuffles of the patients among the groups (p < 0.05): with 2 to 10 patients a group, gaps of 0.15 to 0.2 come from which patients are in it |
+| **Release gate** (compare) | The rank score doesn't beat the active model's | `release_gate.rules`: the rank score only (skipped against v1, which has none). `release_gate.watch`: a part or sleep that falls more than 0.05 doesn't block, but emails the team and is tagged `release_gate_drops` on the run, so they can roll back |
 
 ## Training on the real data (2026-11-15)
 
@@ -531,6 +545,8 @@ At first every model scored at chance on OFF within patients, about 0.52. A revi
 How the baseline works (`model_pipeline/models/patient_baseline.py`): for each hour, the mean and spread of the patient's worn windows over the past 168 hours, never including that hour. Early on, when a patient has little past, it's pulled toward the training patients' mean and spread, as if the patient already had 24 hours of average data (`warmup_h`), so the pull fades as their own hours add up. It only ever looks back, so it works the same way on live data from the app. The training patients' mean and spread are saved with the model.
 
 ### The gates
+
+The gates as they were for this run. They have changed since: see [The gates now](#the-gates-now).
 
 | Gate | When it fails | Setting, and why |
 |---|---|---|
